@@ -1,0 +1,142 @@
+package cn.wangwenzhu.autobackup.log;
+
+import cn.wangwenzhu.autobackup.storage.SecretMasker;
+import cn.wangwenzhu.autobackup.storage.StorageChannelType;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Consumer;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Sort;
+import org.springframework.stereotype.Service;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import run.halo.app.extension.ListOptions;
+import run.halo.app.extension.ListResult;
+import run.halo.app.extension.Metadata;
+import run.halo.app.extension.PageRequestImpl;
+import run.halo.app.extension.ReactiveExtensionClient;
+import run.halo.app.extension.index.query.Condition;
+import run.halo.app.extension.index.query.Queries;
+
+/**
+ * Persistence and rolling-retention service for BackupUploadLog extensions.
+ */
+@Slf4j
+@Service
+public class UploadLogService {
+
+    public static final int DEFAULT_MAX_LOG_COUNT = 200;
+
+    private final ReactiveExtensionClient client;
+
+    public UploadLogService(ReactiveExtensionClient client) {
+        this.client = client;
+    }
+
+    public Mono<BackupUploadLog> createLog(String batchId, String backupName,
+        String backupFilename, long fileSize, StorageChannelType channel) {
+        BackupUploadLog record = new BackupUploadLog();
+        Metadata metadata = new Metadata();
+        metadata.setName("upload-log-" + UUID.randomUUID().toString().replace("-", ""));
+        record.setMetadata(metadata);
+
+        BackupUploadLog.Spec spec = new BackupUploadLog.Spec();
+        spec.setBatchId(batchId);
+        spec.setBackupName(backupName);
+        spec.setBackupFilename(backupFilename);
+        spec.setFileSize(fileSize);
+        spec.setChannel(channel);
+        spec.setStatus(UploadStatus.PENDING);
+        spec.setRetryCount(0);
+        spec.setStartedAt(Instant.now());
+        spec.setCleanedRemoteCount(0);
+        record.setSpec(spec);
+
+        return client.create(record);
+    }
+
+    public Mono<BackupUploadLog> updateLog(String name, Consumer<BackupUploadLog.Spec> mutator) {
+        return client.fetch(BackupUploadLog.class, name)
+            .flatMap(existing -> {
+                if (existing.getSpec() == null) {
+                    existing.setSpec(new BackupUploadLog.Spec());
+                }
+                mutator.accept(existing.getSpec());
+                if (existing.getSpec().getErrorMessage() != null) {
+                    existing.getSpec().setErrorMessage(
+                        SecretMasker.sanitize(existing.getSpec().getErrorMessage()));
+                }
+                return client.update(existing);
+            });
+    }
+
+    public Mono<BackupUploadLog> findByName(String name) {
+        return client.fetch(BackupUploadLog.class, name);
+    }
+
+    public Mono<ListResult<BackupUploadLog>> listLogs(StorageChannelType channel,
+        UploadStatus status, int page, int size) {
+        int safePage = Math.max(1, page);
+        int safeSize = Math.min(Math.max(1, size), 100);
+
+        List<Condition> conditions = new ArrayList<>();
+        if (channel != null) {
+            conditions.add(Queries.equal("spec.channel", channel.name()));
+        }
+        if (status != null) {
+            conditions.add(Queries.equal("spec.status", status.name()));
+        }
+
+        ListOptions options = buildListOptions(conditions);
+        Sort sort = Sort.by(Sort.Order.desc("spec.startedAt"));
+        return client.listBy(BackupUploadLog.class, options,
+            PageRequestImpl.of(safePage, safeSize, sort));
+    }
+
+    /**
+     * Returns backup names that currently have PENDING or UPLOADING upload tasks,
+     * so local backup cleanup will never delete files that are still being uploaded.
+     */
+    public Mono<Set<String>> findActiveBackupNames() {
+        Condition activeCondition = Queries.in("spec.status",
+            List.of(UploadStatus.PENDING.name(), UploadStatus.UPLOADING.name()));
+        ListOptions options = ListOptions.builder().fieldQuery(activeCondition).build();
+        return client.listAll(BackupUploadLog.class, options, Sort.unsorted())
+            .mapNotNull(item -> item.getSpec() != null ? item.getSpec().getBackupName() : null)
+            .collect(java.util.stream.Collectors.toSet());
+    }
+
+    /**
+     * Trims oldest upload logs when total count exceeds maxCount.
+     */
+    public Mono<Integer> trimLogsIfNeeded(int maxCount) {
+        int limit = maxCount > 0 ? maxCount : DEFAULT_MAX_LOG_COUNT;
+        ListOptions options = ListOptions.builder().fieldQuery(Queries.empty()).build();
+        Sort sort = Sort.by(Sort.Order.desc("spec.startedAt"));
+        return client.listAll(BackupUploadLog.class, options, sort)
+            .skip(limit)
+            .flatMap(oldLog -> client.delete(oldLog)
+                .thenReturn(1)
+                .onErrorResume(err -> {
+                    log.warn("Failed to trim old upload log {}: {}",
+                        oldLog.getMetadata().getName(), err.getMessage());
+                    return Mono.just(0);
+                }))
+            .reduce(0, Integer::sum);
+    }
+
+    private ListOptions buildListOptions(List<Condition> conditions) {
+        if (conditions.isEmpty()) {
+            return ListOptions.builder().fieldQuery(Queries.empty()).build();
+        }
+        if (conditions.size() == 1) {
+            return ListOptions.builder().fieldQuery(conditions.get(0)).build();
+        }
+        Condition combined = Queries.and(conditions.get(0),
+            conditions.subList(1, conditions.size()).toArray(new Condition[0]));
+        return ListOptions.builder().fieldQuery(combined).build();
+    }
+}

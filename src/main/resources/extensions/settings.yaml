@@ -41,3 +41,65 @@ spec:
               value: 4
             - label: 5
               value: 5
+        - $formkit: number
+          label: 上传日志最大保留条数
+          name: maxUploadLogCount
+          value: 200
+          validation: required|number|min:10|max:5000
+          help: 超出该数量后将按时间自动清理最旧的云端上传记录
+    - group: baiduNetdisk
+      label: 百度网盘
+      formSchema:
+        - $formkit: checkbox
+          label: 启用百度网盘自动上传
+          name: enabled
+          value: false
+          help: 建议在插件详情页的「百度网盘」页签中完成 OAuth 授权与连通性测试
+        - $formkit: text
+          label: AppKey
+          name: appKey
+          value: ''
+          help: 百度网盘开放平台应用的 AppKey
+        - $formkit: password
+          label: SecretKey
+          name: secretKey
+          value: ''
+          help: 百度网盘开放平台应用的 SecretKey（敏感信息，界面脱敏展示）
+        - $formkit: text
+          label: 开放平台应用名称
+          name: appName
+          value: ''
+          help: 百度网盘开放平台注册的应用名，决定远端根目录 /apps/<应用名>
+        - $formkit: text
+          label: 远端保存子目录
+          name: remoteDir
+          value: 'halo-backups'
+          help: 位于 /apps/<应用名>/ 下的自定义子目录，可留空
+        - $formkit: select
+          label: 远端保留策略
+          name: retentionMode
+          value: 'NONE'
+          options:
+            - label: 关闭（不自动清理远端旧备份）
+              value: NONE
+            - label: 按最大保留份数
+              value: COUNT
+            - label: 按保留天数
+              value: DAYS
+        - $formkit: number
+          label: 远端最大保留份数
+          name: retentionCount
+          value: 5
+          validation: number|min:1|max:1000
+          help: 仅在「按最大保留份数」模式下生效
+        - $formkit: number
+          label: 远端保留天数
+          name: retentionDays
+          value: 30
+          validation: number|min:1|max:3650
+          help: 仅在「按保留天数」模式下生效
+        - $formkit: password
+          label: 兜底 Refresh Token（可选）
+          name: fallbackRefreshToken
+          value: ''
+          help: 仅当未通过 OAuth 授权码绑定或内部 Token 丢失时作为兜底刷新凭据使用

@@ -50,17 +50,17 @@ public class BaiduNetdiskConfigService {
     }
 
     public record UpdateBaiduConfigRequest(
-        boolean enabled,
+        Boolean enabled,
         String appKey,
         String secretKey,
-        boolean clearSecretKey,
+        Boolean clearSecretKey,
         String appName,
         String remoteDir,
         String retentionMode,
         Integer retentionCount,
         Integer retentionDays,
         String fallbackRefreshToken,
-        boolean clearFallbackRefreshToken
+        Boolean clearFallbackRefreshToken
     ) {
     }
 
@@ -142,7 +142,7 @@ public class BaiduNetdiskConfigService {
     private BaiduNetdiskConfig mergeConfig(BaiduNetdiskConfig existing,
         UpdateBaiduConfigRequest req) {
         BaiduNetdiskConfig target = new BaiduNetdiskConfig();
-        target.setEnabled(req.enabled());
+        target.setEnabled(Boolean.TRUE.equals(req.enabled()));
         target.setAppKey(req.appKey() != null ? req.appKey().trim() : "");
         target.setAppName(req.appName() != null ? req.appName().trim() : "");
         target.setRemoteDir(req.remoteDir() != null ? req.remoteDir().trim() : "");
@@ -157,7 +157,7 @@ public class BaiduNetdiskConfigService {
         target.setRetentionDays(req.retentionDays() != null && req.retentionDays() > 0
             ? req.retentionDays() : 30);
 
-        if (req.clearSecretKey()) {
+        if (Boolean.TRUE.equals(req.clearSecretKey())) {
             target.setSecretKey("");
         } else if (req.secretKey() != null && !req.secretKey().isBlank()) {
             target.setSecretKey(req.secretKey().trim());
@@ -165,7 +165,7 @@ public class BaiduNetdiskConfigService {
             target.setSecretKey(existing.getSecretKey() != null ? existing.getSecretKey() : "");
         }
 
-        if (req.clearFallbackRefreshToken()) {
+        if (Boolean.TRUE.equals(req.clearFallbackRefreshToken())) {
             target.setFallbackRefreshToken("");
         } else if (req.fallbackRefreshToken() != null && !req.fallbackRefreshToken().isBlank()) {
             target.setFallbackRefreshToken(req.fallbackRefreshToken().trim());

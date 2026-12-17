@@ -1,0 +1,56 @@
+package cn.wangwenzhu.autobackup.storage.baidu;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Mono;
+import run.halo.app.extension.ConfigMap;
+import run.halo.app.extension.ReactiveExtensionClient;
+import run.halo.app.extension.Secret;
+import tools.jackson.databind.json.JsonMapper;
+
+class BaiduNetdiskConfigServiceTest {
+
+    @Test
+    void shouldDeserializeMinimalPayloadWithJackson3AndSaveEmptyConfig() {
+        String payload = """
+            {
+              "enabled": false,
+              "appKey": "",
+              "appName": "",
+              "remoteDir": "halo-backups",
+              "retentionMode": "NONE",
+              "retentionCount": 5,
+              "retentionDays": 30
+            }
+            """;
+
+        JsonMapper jackson3 = JsonMapper.builder().build();
+        BaiduNetdiskConfigService.UpdateBaiduConfigRequest req =
+            jackson3.readValue(payload, BaiduNetdiskConfigService.UpdateBaiduConfigRequest.class);
+
+        assertThat(req.enabled()).isFalse();
+        assertThat(req.clearSecretKey()).isNull();
+        assertThat(req.clearFallbackRefreshToken()).isNull();
+
+        ReactiveExtensionClient client = mock(ReactiveExtensionClient.class);
+        when(client.fetch(eq(Secret.class), eq(BaiduNetdiskConfigService.CONFIG_SECRET_NAME)))
+            .thenReturn(Mono.empty());
+        when(client.fetch(eq(ConfigMap.class), eq(BaiduNetdiskConfigService.LEGACY_CONFIGMAP_NAME)))
+            .thenReturn(Mono.empty());
+        when(client.create(any(Secret.class)))
+            .thenAnswer(inv -> Mono.just(inv.getArgument(0)));
+
+        BaiduNetdiskConfigService service = new BaiduNetdiskConfigService(client);
+        BaiduNetdiskConfigService.MaskedBaiduConfig saved = service.updateConfig(req).block();
+
+        assertThat(saved).isNotNull();
+        assertThat(saved.enabled()).isFalse();
+        assertThat(saved.remoteDir()).isEqualTo("halo-backups");
+        assertThat(saved.hasSecretKey()).isFalse();
+    }
+}

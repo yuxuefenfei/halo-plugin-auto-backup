@@ -9,13 +9,13 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.util.UriComponentsBuilder;
 import reactor.core.publisher.Mono;
-import run.halo.app.plugin.ReactiveSettingFetcher;
 
 /**
  * Manages Baidu Netdisk OAuth 2.0 authorization (oob mode), proactive token renewal,
@@ -31,7 +31,7 @@ public class BaiduOAuthService {
     private final WebClient webClient;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final BaiduTokenStore tokenStore;
-    private final ReactiveSettingFetcher settingFetcher;
+    private final Supplier<Mono<BaiduNetdiskConfig>> configSupplier;
     private final String openApiBaseUrl;
     private final Clock clock;
 
@@ -41,20 +41,20 @@ public class BaiduOAuthService {
     @Autowired
     public BaiduOAuthService(
         BaiduTokenStore tokenStore,
-        ReactiveSettingFetcher settingFetcher) {
-        this(WebClient.builder().build(), tokenStore, settingFetcher,
+        BaiduNetdiskConfigService configService) {
+        this(WebClient.builder().build(), tokenStore, configService::getConfig,
             DEFAULT_OPENAPI_BASE_URL, Clock.systemUTC());
     }
 
     public BaiduOAuthService(
         WebClient webClient,
         BaiduTokenStore tokenStore,
-        ReactiveSettingFetcher settingFetcher,
+        Supplier<Mono<BaiduNetdiskConfig>> configSupplier,
         String openApiBaseUrl,
         Clock clock) {
         this.webClient = webClient;
         this.tokenStore = tokenStore;
-        this.settingFetcher = settingFetcher;
+        this.configSupplier = configSupplier;
         this.openApiBaseUrl = openApiBaseUrl.replaceAll("/+$", "");
         this.clock = clock;
     }
@@ -232,8 +232,7 @@ public class BaiduOAuthService {
     }
 
     private Mono<BaiduNetdiskConfig> resolveConfig() {
-        return settingFetcher.fetch(BaiduNetdiskConfig.SETTINGS_GROUP, BaiduNetdiskConfig.class)
-            .defaultIfEmpty(new BaiduNetdiskConfig());
+        return configSupplier.get().defaultIfEmpty(new BaiduNetdiskConfig());
     }
 
     private void validateAppCredentials(BaiduNetdiskConfig config) {

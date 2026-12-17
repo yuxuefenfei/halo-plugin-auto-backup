@@ -3,33 +3,35 @@ package cn.wangwenzhu.autobackup.storage.baidu;
 import cn.wangwenzhu.autobackup.storage.SecretMasker;
 import cn.wangwenzhu.autobackup.storage.StorageException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
 import run.halo.app.extension.ConfigMap;
 import run.halo.app.extension.Metadata;
 import run.halo.app.extension.ReactiveExtensionClient;
-import run.halo.app.plugin.ReactiveSettingFetcher;
+import run.halo.app.extension.Secret;
 
 /**
- * Reads and updates the baiduNetdisk configuration group in the plugin ConfigMap,
- * ensuring secretKey and fallbackRefreshToken are always masked in API responses.
+ * Persists Baidu Netdisk configuration in a dedicated Halo Secret isolated from
+ * settings.yaml / base ConfigMap, ensuring secrets are protected and never overwritten
+ * when base plugin settings are saved.
  */
+@Slf4j
 @Service
 public class BaiduNetdiskConfigService {
 
-    public static final String PLUGIN_CONFIGMAP_NAME = "halo-plugin-auto-backup-configmap";
+    public static final String CONFIG_SECRET_NAME = "halo-plugin-auto-backup-baidu-config";
+    public static final String LEGACY_CONFIGMAP_NAME = "halo-plugin-auto-backup-configmap";
+    private static final String KEY_CONFIG_JSON = "config";
 
     private final ReactiveExtensionClient client;
-    private final ReactiveSettingFetcher settingFetcher;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    public BaiduNetdiskConfigService(
-        ReactiveExtensionClient client,
-        ReactiveSettingFetcher settingFetcher) {
+    public BaiduNetdiskConfigService(ReactiveExtensionClient client) {
         this.client = client;
-        this.settingFetcher = settingFetcher;
     }
 
     public record MaskedBaiduConfig(
@@ -62,39 +64,79 @@ public class BaiduNetdiskConfigService {
     ) {
     }
 
+    public Mono<BaiduNetdiskConfig> getConfig() {
+        return client.fetch(Secret.class, CONFIG_SECRET_NAME)
+            .mapNotNull(this::parseFromSecret)
+            .switchIfEmpty(Mono.defer(this::loadLegacyConfigFromConfigMap))
+            .defaultIfEmpty(new BaiduNetdiskConfig());
+    }
+
     public Mono<MaskedBaiduConfig> getMaskedConfig() {
-        return settingFetcher.fetch(BaiduNetdiskConfig.SETTINGS_GROUP, BaiduNetdiskConfig.class)
-            .defaultIfEmpty(new BaiduNetdiskConfig())
-            .map(this::toMasked);
+        return getConfig().map(this::toMasked);
     }
 
     public Mono<MaskedBaiduConfig> updateConfig(UpdateBaiduConfigRequest req) {
         if (req == null) {
             return Mono.error(StorageException.nonRetryable("INVALID_REQUEST", "配置请求不能为空"));
         }
-        return settingFetcher.fetch(BaiduNetdiskConfig.SETTINGS_GROUP, BaiduNetdiskConfig.class)
-            .defaultIfEmpty(new BaiduNetdiskConfig())
+        return getConfig()
             .flatMap(existing -> {
                 BaiduNetdiskConfig merged = mergeConfig(existing, req);
                 String serialized = serializeConfig(merged);
-                return client.fetch(ConfigMap.class, PLUGIN_CONFIGMAP_NAME)
-                    .flatMap(cm -> {
-                        Map<String, String> data = cm.getData() != null
-                            ? new HashMap<>(cm.getData()) : new HashMap<>();
-                        data.put(BaiduNetdiskConfig.SETTINGS_GROUP, serialized);
-                        cm.setData(data);
-                        return client.update(cm).thenReturn(merged);
+                return client.fetch(Secret.class, CONFIG_SECRET_NAME)
+                    .flatMap(secret -> {
+                        populateSecret(secret, serialized);
+                        return client.update(secret).thenReturn(merged);
                     })
                     .switchIfEmpty(Mono.defer(() -> {
-                        ConfigMap cm = new ConfigMap();
+                        Secret secret = new Secret();
                         Metadata metadata = new Metadata();
-                        metadata.setName(PLUGIN_CONFIGMAP_NAME);
-                        cm.setMetadata(metadata);
-                        cm.putDataItem(BaiduNetdiskConfig.SETTINGS_GROUP, serialized);
-                        return client.create(cm).thenReturn(merged);
+                        metadata.setName(CONFIG_SECRET_NAME);
+                        secret.setMetadata(metadata);
+                        secret.setType(Secret.SECRET_TYPE_OPAQUE);
+                        populateSecret(secret, serialized);
+                        return client.create(secret).thenReturn(merged);
                     }));
             })
             .map(this::toMasked);
+    }
+
+    private void populateSecret(Secret secret, String serializedJson) {
+        Map<String, String> stringData = new HashMap<>();
+        stringData.put(KEY_CONFIG_JSON, serializedJson);
+        secret.setStringData(stringData);
+        secret.setData(null);
+    }
+
+    private BaiduNetdiskConfig parseFromSecret(Secret secret) {
+        String json = null;
+        if (secret.getStringData() != null && secret.getStringData().containsKey(KEY_CONFIG_JSON)) {
+            json = secret.getStringData().get(KEY_CONFIG_JSON);
+        } else if (secret.getData() != null && secret.getData().containsKey(KEY_CONFIG_JSON)) {
+            byte[] bytes = secret.getData().get(KEY_CONFIG_JSON);
+            if (bytes != null) {
+                json = new String(bytes, StandardCharsets.UTF_8);
+            }
+        }
+        return deserializeConfig(json);
+    }
+
+    private Mono<BaiduNetdiskConfig> loadLegacyConfigFromConfigMap() {
+        return client.fetch(ConfigMap.class, LEGACY_CONFIGMAP_NAME)
+            .mapNotNull(cm -> cm.getData() != null
+                ? deserializeConfig(cm.getData().get(BaiduNetdiskConfig.SETTINGS_GROUP)) : null);
+    }
+
+    private BaiduNetdiskConfig deserializeConfig(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(json, BaiduNetdiskConfig.class);
+        } catch (Exception e) {
+            log.warn("Failed to deserialize BaiduNetdiskConfig: {}", e.getMessage());
+            return null;
+        }
     }
 
     private BaiduNetdiskConfig mergeConfig(BaiduNetdiskConfig existing,

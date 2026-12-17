@@ -12,7 +12,6 @@ import java.nio.file.Path;
 import java.util.List;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
-import run.halo.app.plugin.ReactiveSettingFetcher;
 
 /**
  * Baidu Netdisk implementation of BackupStorageProvider SPI.
@@ -23,15 +22,15 @@ public class BaiduNetdiskStorageProvider implements BackupStorageProvider {
 
     private final BaiduNetdiskClient netdiskClient;
     private final BaiduOAuthService oauthService;
-    private final ReactiveSettingFetcher settingFetcher;
+    private final BaiduNetdiskConfigService configService;
 
     public BaiduNetdiskStorageProvider(
         BaiduNetdiskClient netdiskClient,
         BaiduOAuthService oauthService,
-        ReactiveSettingFetcher settingFetcher) {
+        BaiduNetdiskConfigService configService) {
         this.netdiskClient = netdiskClient;
         this.oauthService = oauthService;
-        this.settingFetcher = settingFetcher;
+        this.configService = configService;
     }
 
     @Override
@@ -144,7 +143,6 @@ public class BaiduNetdiskStorageProvider implements BackupStorageProvider {
     }
 
     private Mono<BaiduNetdiskConfig> fetchConfig() {
-        return settingFetcher.fetch(BaiduNetdiskConfig.SETTINGS_GROUP, BaiduNetdiskConfig.class)
-            .defaultIfEmpty(new BaiduNetdiskConfig());
+        return configService.getConfig();
     }
 }

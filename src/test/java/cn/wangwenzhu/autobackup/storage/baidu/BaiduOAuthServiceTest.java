@@ -22,13 +22,11 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 import reactor.test.StepVerifier;
-import run.halo.app.plugin.ReactiveSettingFetcher;
 
 class BaiduOAuthServiceTest {
 
     private MockWebServer mockServer;
     private BaiduTokenStore tokenStore;
-    private ReactiveSettingFetcher settingFetcher;
     private BaiduOAuthService oauthService;
     private AtomicReference<BaiduTokenState> storedState;
 
@@ -49,20 +47,17 @@ class BaiduOAuthServiceTest {
             return Mono.just(s);
         });
 
-        settingFetcher = mock(ReactiveSettingFetcher.class);
         BaiduNetdiskConfig cfg = new BaiduNetdiskConfig();
         cfg.setEnabled(true);
         cfg.setAppKey("test-app-key");
         cfg.setSecretKey("test-secret-key");
         cfg.setAppName("halo-auto-backup");
-        when(settingFetcher.fetch(BaiduNetdiskConfig.SETTINGS_GROUP, BaiduNetdiskConfig.class))
-            .thenReturn(Mono.just(cfg));
 
         Clock fixedClock = Clock.fixed(Instant.parse("2026-12-16T08:00:00Z"), ZoneOffset.UTC);
         oauthService = new BaiduOAuthService(
             WebClient.builder().build(),
             tokenStore,
-            settingFetcher,
+            () -> Mono.just(cfg),
             mockServer.url("").toString(),
             fixedClock
         );

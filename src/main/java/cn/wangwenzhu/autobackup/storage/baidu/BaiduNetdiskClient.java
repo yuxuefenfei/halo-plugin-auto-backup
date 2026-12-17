@@ -38,9 +38,8 @@ import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
 /**
- * Pure Java reactive REST client for Baidu Netdisk Open Platform (xpan / pcs).
- * Implements streaming 4MB chunked upload (precreate -> superfile2 -> create)
- * without loading the full archive into JVM heap memory.
+ * 纯 Java 响应式百度网盘开放平台 REST 客户端（xpan / pcs）。
+ * 按 4MB 切片流式执行 precreate -> superfile2 -> create，并逐片核对服务端返回的 MD5，避免大备份整包读入 JVM 堆内存。
  */
 @Slf4j
 @Component
@@ -92,7 +91,7 @@ public class BaiduNetdiskClient {
     }
 
     /**
-     * Queries Baidu Netdisk user profile to verify access_token validity.
+     * 查询百度网盘账号信息，用于在连通性测试中验证 access_token 是否真实有效。
      */
     public Mono<UserInfo> getUserInfo(String accessToken) {
         URI uri = UriComponentsBuilder.fromUriString(panBaseUrl + "/rest/2.0/xpan/nas")
@@ -118,11 +117,11 @@ public class BaiduNetdiskClient {
     }
 
     /**
-     * Executes Baidu Netdisk 3-step streaming chunked upload:
-     * 1) Stream file in 4MB slices on boundedElastic to compute block MD5 list
-     * 2) precreate
-     * 3) superfile2 (sequential 4MB slice upload + returned MD5 verification)
-     * 4) create (merge slices)
+     * 执行百度网盘三步流式分片上传：
+     * 1) 在 boundedElastic 线程流式计算各 4MB 分片 MD5；
+     * 2) 调用 precreate（若命中秒传 return_type=2 则直接返回）；
+     * 3) 顺序调用 superfile2 上传分片并校验返回 MD5；
+     * 4) 调用 create 合并为最终文件。
      */
     public Mono<StorageUploadResult> uploadFileChunked(String accessToken, Path localFile,
         String remotePath) {
@@ -144,8 +143,7 @@ public class BaiduNetdiskClient {
     }
 
     /**
-     * Lists files under a Baidu Netdisk directory.
-     * Treats errno -9 (directory does not exist yet) as an empty list.
+     * 列举目标目录下的文件。首次上传前远端目录尚不存在时百度会返回 errno=-9，这里视为空列表而非异常。
      */
     public Mono<List<RemoteBackupFile>> listFiles(String accessToken, String remoteDir) {
         URI uri = UriComponentsBuilder.fromUriString(panBaseUrl + "/rest/2.0/xpan/file")
@@ -192,7 +190,7 @@ public class BaiduNetdiskClient {
     }
 
     /**
-     * Deletes a remote file via Baidu Netdisk filemanager API.
+     * 调用百度网盘 filemanager 同步删除接口移除指定的远端旧备份文件。
      */
     public Mono<Void> deleteFile(String accessToken, String remotePath) {
         URI uri = UriComponentsBuilder.fromUriString(panBaseUrl + "/rest/2.0/xpan/file")

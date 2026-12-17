@@ -14,8 +14,8 @@ import run.halo.app.extension.Metadata;
 import run.halo.app.extension.ReactiveExtensionClient;
 
 /**
- * Reads and updates the base auto-backup configuration stored in the plugin ConfigMap
- * (key: "base"). Keeps full backwards compatibility with previously saved settings.yaml values.
+ * 管理插件基本设置（ConfigMap 中的 base 键）。
+ * 延续原 settings.yaml 的存储键名，确保旧版本升级后无需迁移即可直接读到已有备份周期配置。
  */
 @Slf4j
 @Service

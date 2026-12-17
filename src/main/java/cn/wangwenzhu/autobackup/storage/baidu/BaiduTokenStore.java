@@ -12,7 +12,7 @@ import run.halo.app.extension.ReactiveExtensionClient;
 import run.halo.app.extension.Secret;
 
 /**
- * Persists Baidu Netdisk OAuth tokens in a dedicated Halo Secret isolated from user ConfigMap.
+ * 使用独立 Halo Secret 持久化百度网盘 OAuth 动态 Token，与静态配置 Secret 分开，避免保存配置时并发覆写刚续期的 Token。
  */
 @Component
 @RequiredArgsConstructor

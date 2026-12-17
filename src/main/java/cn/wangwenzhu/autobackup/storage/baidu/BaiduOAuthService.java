@@ -18,8 +18,8 @@ import org.springframework.web.util.UriComponentsBuilder;
 import reactor.core.publisher.Mono;
 
 /**
- * Manages Baidu Netdisk OAuth 2.0 authorization (oob mode), proactive token renewal,
- * and concurrent-locked refresh to prevent refresh_token invalidation races.
+ * 负责百度网盘 OAuth 2.0（oob 授权码模式）与 Token 全生命周期托管。
+ * 百度刷新接口可能轮换 refresh_token，因此用加锁单飞（inFlightRefresh）合并并发刷新请求，防止竞态导致 Token 失效。
  */
 @Slf4j
 @Service
@@ -116,8 +116,7 @@ public class BaiduOAuthService {
     }
 
     /**
-     * Returns a valid access token, proactively refreshing if near expiration or missing
-     * (using stored refresh_token or configured fallbackRefreshToken).
+     * 返回当前可用的 access_token；若已缺失或距离过期不足 REFRESH_AHEAD_WINDOW，则提前触发续期（优先用托管 refresh_token，其次用兜底项）。
      */
     public Mono<String> getValidAccessToken() {
         return tokenStore.load()
@@ -132,8 +131,7 @@ public class BaiduOAuthService {
     }
 
     /**
-     * Forces a locked token refresh when Baidu API signals token expiration.
-     * Concurrent callers share the exact same in-flight refresh HTTP request.
+     * 加锁执行强制续期；并发调用方复用同一个 cache() 后的 Mono，确保同一时刻只会向百度发出一次刷新请求。
      */
     public Mono<BaiduTokenState> refreshAccessTokenLocked() {
         synchronized (refreshLock) {

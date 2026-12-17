@@ -17,9 +17,8 @@ import run.halo.app.extension.ReactiveExtensionClient;
 import run.halo.app.extension.Secret;
 
 /**
- * Persists Baidu Netdisk configuration in a dedicated Halo Secret isolated from
- * settings.yaml / base ConfigMap, ensuring secrets are protected and never overwritten
- * when base plugin settings are saved.
+ * 将百度网盘配置独立保存在 Halo Secret 中，与基本设置 ConfigMap 隔离。
+ * 这样既避免 SecretKey / 兜底 refresh_token 以明文留在普通配置里，也防止保存基本设置时误覆盖云存储配置。
  */
 @Slf4j
 @Service
@@ -50,6 +49,9 @@ public class BaiduNetdiskConfigService {
     ) {
     }
 
+    /**
+     * 布尔字段必须使用包装类型 Boolean：Halo 2.23（Spring Boot 4）底层 Jackson 3 默认拒绝将缺失字段映射到基本类型 boolean。
+     */
     public record UpdateBaiduConfigRequest(
         Boolean enabled,
         String appKey,

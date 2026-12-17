@@ -45,8 +45,9 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
     }
 
     /**
-     * Triggers a plugin-managed Halo Backup immediately and performs safe local cleanup.
-     * Cloud upload is automatically dispatched by BackupUploadReconciler once Halo completes packaging.
+     * 立即创建一个带插件托管标记的 Halo 备份任务，并顺带执行安全的本地旧备份清理。
+     * 这里只负责触发 Halo 打包；云端上传交由 BackupUploadReconciler 在 phase=SUCCEEDED 后异步分发，
+     * 避免定时任务线程被大文件上传阻塞。
      */
     public Backup triggerBackupNow() {
         log.info("Auto backup task started");
@@ -78,8 +79,8 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
     }
 
     /**
-     * Cleans up old local backups beyond maxBackupCount while protecting any backup
-     * currently in PENDING/UPLOADING cloud upload state (and never deleting the newly created one).
+     * 清理超出 maxBackupCount 的本地旧备份，但跳过仍处于 PENDING/UPLOADING 状态的记录以及刚创建的备份，
+     * 防止云端分片还在读取文件时被本地清理提前删掉导致上传失败。
      */
     void cleanupOldLocalBackupsSafely(String newlyCreatedBackupName) {
         AutoBackupConfig config = loadBaseConfigBlocking();

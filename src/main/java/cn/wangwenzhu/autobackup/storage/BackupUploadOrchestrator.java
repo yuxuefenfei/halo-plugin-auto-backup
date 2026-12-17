@@ -29,9 +29,9 @@ import run.halo.app.infra.BackupRootGetter;
 import run.halo.app.migration.Backup;
 
 /**
- * Unified cloud backup upload orchestrator.
- * Handles multi-channel parallel isolation, finite exponential-backoff retries,
- * token-expiry refresh retries, post-success safe remote cleanup, and upload log persistence.
+ * 多云备份上传统一编排器。
+ * 集中收敛重试、Token 过期刷新、远端安全清理与日志落库，具体云厂商 Provider 只专注协议调用。
+ * 多渠道并发执行时互相隔离，单个渠道失败仅记录该渠道日志，不影响其他渠道继续完成。
  */
 @Slf4j
 @Service
@@ -81,8 +81,8 @@ public class BackupUploadOrchestrator {
     }
 
     /**
-     * Dispatches a completed Halo Backup archive to all enabled storage channels in parallel.
-     * Failures in one channel are isolated and never block other channels.
+     * 将已完成的备份归档并行分发给所有已启用的存储渠道。
+     * 即使某个渠道配置读取失败或上传异常，也不会中断同批次其他渠道。
      */
     public Mono<List<BackupUploadLog>> uploadBackup(Backup backup) {
         if (backup == null || backup.getMetadata() == null || backup.getStatus() == null
@@ -124,7 +124,7 @@ public class BackupUploadOrchestrator {
     }
 
     /**
-     * Retries a single FAILED upload log record after verifying the local archive still exists.
+     * 对单条 FAILED 记录发起重传。重传前先确认本地归档仍在磁盘上，避免因本地已清理而写入无意义的二次失败日志。
      */
     public Mono<BackupUploadLog> retryUpload(String logName) {
         return uploadLogService.findByName(logName)
@@ -304,8 +304,8 @@ public class BackupUploadOrchestrator {
     }
 
     /**
-     * Safely cleans up old remote backups ONLY after the current upload succeeded.
-     * Strictly matches plugin backup naming convention and never deletes the just-uploaded file.
+     * 仅在本次上传完全成功后按保留策略清理远端旧备份。
+     * 通过 SAFE_BACKUP_FILE_PATTERN 白名单严格限定只删除本插件命名的 zip 包，并显式排除刚上传的文件，防止误删网盘其他数据。
      */
     Mono<Integer> cleanupOldRemoteBackups(BackupStorageProvider provider,
         String justUploadedFilename) {

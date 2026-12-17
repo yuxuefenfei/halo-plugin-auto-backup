@@ -12,7 +12,8 @@ import run.halo.app.plugin.BasePlugin;
 import run.halo.app.plugin.PluginContext;
 
 /**
- * Plugin main class managing lifecycle and custom Extension schema registration.
+ * 插件入口，负责在启停时注册和注销自定义 Extension（上传日志）及其查询索引。
+ * 提前建好 channel / status / backupName / startedAt 索引，避免后台分页筛选和清理保护时全表扫描。
  */
 @Slf4j
 @EnableScheduling

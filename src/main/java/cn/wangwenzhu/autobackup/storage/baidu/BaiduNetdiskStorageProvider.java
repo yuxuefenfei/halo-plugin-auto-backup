@@ -15,8 +15,7 @@ import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 
 /**
- * Baidu Netdisk implementation of BackupStorageProvider SPI.
- * Strictly delegates protocol operations to BaiduNetdiskClient and BaiduOAuthService.
+ * 百度网盘存储策略 SPI 实现，仅负责衔接 OAuth 凭据与网盘客户端，重试、日志落库与保留清理统一交由编排器处理。
  */
 @Component
 @RequiredArgsConstructor

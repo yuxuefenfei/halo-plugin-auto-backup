@@ -1,5 +1,8 @@
 package cn.wangwenzhu.autobackup.storage;
 
+/**
+ * 远端备份保留策略值对象。通过紧凑构造器统一兜底非法参数，避免编排器在各分支重复判空或校验负数。
+ */
 public record RetentionPolicy(RetentionMode mode, int maxCount, int maxDays) {
 
     public RetentionPolicy {

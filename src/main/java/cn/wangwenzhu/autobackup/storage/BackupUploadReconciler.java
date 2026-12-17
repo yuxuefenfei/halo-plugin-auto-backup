@@ -13,8 +13,9 @@ import run.halo.app.extension.controller.Reconciler;
 import run.halo.app.migration.Backup;
 
 /**
- * Watches Halo Backup resources managed by this plugin and dispatches cloud uploads
- * asynchronously once Halo finishes generating the backup archive (phase == SUCCEEDED).
+ * 监听 Halo Backup 资源变更，在插件生成的备份打包完成后触发云端上传。
+ * 仅处理携带 MANAGED_ANNOTATION 的备份，避免误传用户手动创建的临时备份；
+ * 派发前先写入 UPLOAD_DISPATCHED_ANNOTATION 做幂等防重，防止 Reconciler 重复触发同一份归档。
  */
 @Slf4j
 @Component

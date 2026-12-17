@@ -23,7 +23,8 @@ import run.halo.app.extension.index.query.Condition;
 import run.halo.app.extension.index.query.Queries;
 
 /**
- * Persistence and rolling-retention service for BackupUploadLog extensions.
+ * 上传日志 Extension 的持久化与滚动裁剪服务。
+ * 统一在写入前对 errorMessage 脱敏，确保即使异常信息里带了 Token 或密钥也不会落库到后台列表。
  */
 @Slf4j
 @Service
@@ -96,8 +97,8 @@ public class UploadLogService {
     }
 
     /**
-     * Returns backup names that currently have PENDING or UPLOADING upload tasks,
-     * so local backup cleanup will never delete files that are still being uploaded.
+     * 查询仍在等待或上传中的备份名称集合，供本地清理流程做白名单保护。
+     * FAILED 状态不在此列，避免单次上传失败永久卡住本地磁盘回收。
      */
     public Mono<Set<String>> findActiveBackupNames() {
         Condition activeCondition = Queries.in("spec.status",
@@ -109,7 +110,7 @@ public class UploadLogService {
     }
 
     /**
-     * Trims oldest upload logs when total count exceeds maxCount.
+     * 按执行时间倒序保留最新 maxCount 条上传日志，超出部分自动删除，防止 Extension 表无限膨胀。
      */
     public Mono<Integer> trimLogsIfNeeded(int maxCount) {
         int limit = maxCount > 0 ? maxCount : DEFAULT_MAX_LOG_COUNT;

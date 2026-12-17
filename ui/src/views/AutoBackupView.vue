@@ -1,8 +1,15 @@
 <script setup lang="ts">
 import {
+  IconArrowDown,
+  IconMore,
+  IconRefreshLine,
+  IconUpload,
   Toast,
   VAlert,
   VButton,
+  VCard,
+  VDropdown,
+  VDropdownItem,
   VEmpty,
   VLoading,
   VModal,
@@ -10,7 +17,7 @@ import {
   VSpace,
   VTag,
 } from "@halo-dev/components";
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import {
   type UploadLogItem,
   type UploadStatus,
@@ -27,12 +34,33 @@ const retryingName = ref<string | null>(null);
 const selectedChannel = ref("");
 const selectedStatus = ref("");
 const page = ref(1);
-const size = ref(10);
+const size = ref(20);
 const total = ref(0);
 const logs = ref<UploadLogItem[]>([]);
 
 const detailModalVisible = ref(false);
 const activeLog = ref<UploadLogItem | null>(null);
+
+const channelOptions = [
+  { label: "全部", value: "" },
+  { label: "百度网盘", value: "BAIDU_NETDISK" },
+];
+
+const statusOptions = [
+  { label: "全部", value: "" },
+  { label: "成功", value: "SUCCESS" },
+  { label: "失败", value: "FAILED" },
+  { label: "上传中", value: "UPLOADING" },
+  { label: "等待中", value: "PENDING" },
+];
+
+const selectedChannelLabel = computed(
+  () => channelOptions.find((o) => o.value === selectedChannel.value)?.label || "全部"
+);
+
+const selectedStatusLabel = computed(
+  () => statusOptions.find((o) => o.value === selectedStatus.value)?.label || "全部"
+);
 
 async function fetchLogs() {
   loading.value = true;
@@ -52,7 +80,14 @@ async function fetchLogs() {
   }
 }
 
-function handleFilterChange() {
+function selectChannel(value: string) {
+  selectedChannel.value = value;
+  page.value = 1;
+  fetchLogs();
+}
+
+function selectStatus(value: string) {
+  selectedStatus.value = value;
   page.value = 1;
   fetchLogs();
 }
@@ -184,32 +219,73 @@ onMounted(() => {
       </template>
     </VAlert>
 
-    <section class="logs-card">
-      <div class="toolbar">
-        <div class="filters">
-          <select v-model="selectedChannel" class="filter-select" @change="handleFilterChange">
-            <option value="">全部存储渠道</option>
-            <option value="BAIDU_NETDISK">百度网盘</option>
-          </select>
+    <VCard :body-class="['!p-0']">
+      <template #header>
+        <div class="card-toolbar">
+          <div class="toolbar-left">
+            <VButton type="secondary" :loading="triggering" @click="handleTriggerNow">
+              <template #icon>
+                <IconUpload class="btn-icon" />
+              </template>
+              立即执行一次备份并上传
+            </VButton>
+          </div>
 
-          <select v-model="selectedStatus" class="filter-select" @change="handleFilterChange">
-            <option value="">全部状态</option>
-            <option value="SUCCESS">成功</option>
-            <option value="FAILED">失败</option>
-            <option value="UPLOADING">上传中</option>
-            <option value="PENDING">等待中</option>
-          </select>
+          <VSpace spacing="lg" class="toolbar-right">
+            <VDropdown>
+              <button
+                type="button"
+                class="filter-trigger"
+                :class="{ 'is-active': !!selectedChannel }"
+              >
+                <span>渠道：{{ selectedChannelLabel }}</span>
+                <IconArrowDown class="caret-icon" />
+              </button>
+              <template #popper>
+                <VDropdownItem
+                  v-for="opt in channelOptions"
+                  :key="opt.value"
+                  :selected="selectedChannel === opt.value"
+                  @click="selectChannel(opt.value)"
+                >
+                  {{ opt.label }}
+                </VDropdownItem>
+              </template>
+            </VDropdown>
+
+            <VDropdown>
+              <button
+                type="button"
+                class="filter-trigger"
+                :class="{ 'is-active': !!selectedStatus }"
+              >
+                <span>状态：{{ selectedStatusLabel }}</span>
+                <IconArrowDown class="caret-icon" />
+              </button>
+              <template #popper>
+                <VDropdownItem
+                  v-for="opt in statusOptions"
+                  :key="opt.value"
+                  :selected="selectedStatus === opt.value"
+                  @click="selectStatus(opt.value)"
+                >
+                  {{ opt.label }}
+                </VDropdownItem>
+              </template>
+            </VDropdown>
+
+            <button
+              type="button"
+              class="icon-action-btn"
+              title="刷新列表"
+              :disabled="loading"
+              @click="fetchLogs"
+            >
+              <IconRefreshLine class="refresh-icon" :class="{ 'is-spinning': loading }" />
+            </button>
+          </VSpace>
         </div>
-
-        <VSpace>
-          <VButton type="default" size="sm" :loading="loading" @click="fetchLogs">
-            刷新
-          </VButton>
-          <VButton type="secondary" size="sm" :loading="triggering" @click="handleTriggerNow">
-            立即执行一次备份并上传
-          </VButton>
-        </VSpace>
-      </div>
+      </template>
 
       <VLoading v-if="loading && logs.length === 0" />
 
@@ -232,7 +308,7 @@ onMounted(() => {
               <th>耗时</th>
               <th>清理旧文件</th>
               <th>执行时间</th>
-              <th>操作</th>
+              <th class="col-actions">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -254,32 +330,35 @@ onMounted(() => {
               <td>{{ formatDuration(item.durationMs) }}</td>
               <td>{{ item.cleanedRemoteCount ?? 0 }}</td>
               <td class="time-cell">{{ formatTime(item.startedAt) }}</td>
-              <td>
+              <td class="col-actions">
                 <div class="action-cell">
-                  <VButton type="default" size="xs" @click="openDetail(item)">
-                    详情
-                  </VButton>
-                  <VButton
-                    v-if="item.status === 'FAILED'"
-                    type="secondary"
-                    size="xs"
-                    :disabled="!item.localFileExists"
-                    :loading="retryingName === item.name"
-                    :title="
-                      item.localFileExists
-                        ? '重新上传该备份文件'
-                        : '对应本地备份文件已被清理，无法重传'
-                    "
-                    @click="handleRetry(item)"
-                  >
-                    重新上传
-                  </VButton>
                   <span
                     v-if="item.status === 'FAILED' && !item.localFileExists"
                     class="missing-tip"
                   >
                     本地文件已清理
                   </span>
+                  <VDropdown>
+                    <button type="button" class="icon-action-btn" title="更多操作">
+                      <IconMore />
+                    </button>
+                    <template #popper>
+                      <VDropdownItem @click="openDetail(item)">查看详情</VDropdownItem>
+                      <VDropdownItem
+                        v-if="item.status === 'FAILED'"
+                        :disabled="!item.localFileExists || retryingName === item.name"
+                        @click="handleRetry(item)"
+                      >
+                        {{
+                          !item.localFileExists
+                            ? "重新上传（本地文件已清理）"
+                            : retryingName === item.name
+                              ? "正在重新上传..."
+                              : "重新上传"
+                        }}
+                      </VDropdownItem>
+                    </template>
+                  </VDropdown>
                 </div>
               </td>
             </tr>
@@ -287,16 +366,19 @@ onMounted(() => {
         </table>
       </div>
 
-      <div v-if="total > 0" class="pagination-bar">
-        <VPagination
-          :page="page"
-          :size="size"
-          :total="total"
-          :size-options="[10, 20, 50]"
-          @change="handlePageChange"
-        />
-      </div>
-    </section>
+      <template v-if="total > 0" #footer>
+        <div class="pagination-bar">
+          <span class="total-text">共 {{ total }} 项数据</span>
+          <VPagination
+            :page="page"
+            :size="size"
+            :total="total"
+            :size-options="[10, 20, 50]"
+            @change="handlePageChange"
+          />
+        </div>
+      </template>
+    </VCard>
 
     <VModal
       v-model:visible="detailModalVisible"
@@ -356,7 +438,18 @@ onMounted(() => {
         </div>
       </div>
       <template #footer>
-        <VButton type="default" @click="detailModalVisible = false">关闭</VButton>
+        <VSpace>
+          <VButton
+            v-if="activeLog?.status === 'FAILED'"
+            type="secondary"
+            :disabled="!activeLog.localFileExists"
+            :loading="retryingName === activeLog.name"
+            @click="activeLog && handleRetry(activeLog)"
+          >
+            重新上传
+          </VButton>
+          <VButton type="default" @click="detailModalVisible = false">关闭</VButton>
+        </VSpace>
       </template>
     </VModal>
   </div>
@@ -377,35 +470,101 @@ onMounted(() => {
   line-height: 1.7;
 }
 
-.logs-card {
-  background: #ffffff;
-  border: 1px solid #e5e7eb;
-  border-radius: 8px;
-  padding: 16px;
-}
-
-.toolbar {
+.card-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 14px;
+  width: 100%;
 }
 
-.filters {
+.toolbar-left {
   display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
-.filter-select {
-  padding: 6px 10px;
-  border: 1px solid #d1d5db;
+.toolbar-right {
+  display: flex;
+  align-items: center;
+}
+
+.btn-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.filter-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border: none;
+  background: transparent;
   border-radius: 6px;
-  font-size: 13px;
-  background: #ffffff;
-  color: #111827;
+  font-size: 14px;
+  color: #4b5563;
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
+
+  &:hover {
+    color: #111827;
+    background: #f3f4f6;
+  }
+
+  &.is-active {
+    color: #111827;
+    font-weight: 500;
+  }
+}
+
+.caret-icon {
+  width: 16px;
+  height: 16px;
+  color: #6b7280;
+}
+
+.icon-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 9999px;
+  background: transparent;
+  color: #4b5563;
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
+
+  &:hover:not(:disabled) {
+    color: #111827;
+    background: #f3f4f6;
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
+
+.refresh-icon {
+  width: 17px;
+  height: 17px;
+
+  &.is-spinning {
+    animation: spin 1s linear infinite;
+  }
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .table-wrap {
@@ -420,17 +579,25 @@ onMounted(() => {
 
   th,
   td {
-    padding: 10px 8px;
+    padding: 12px 14px;
     text-align: left;
     border-bottom: 1px solid #f3f4f6;
     white-space: nowrap;
   }
 
   th {
-    font-weight: 600;
-    color: #4b5563;
+    font-weight: 500;
+    color: #6b7280;
     background: #f9fafb;
   }
+
+  tbody tr:hover {
+    background: #f9fafb;
+  }
+}
+
+.col-actions {
+  text-align: right;
 }
 
 .mono-cell {
@@ -452,9 +619,10 @@ onMounted(() => {
 }
 
 .action-cell {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .missing-tip {
@@ -463,9 +631,16 @@ onMounted(() => {
 }
 
 .pagination-bar {
-  margin-top: 14px;
+  width: 100%;
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.total-text {
+  font-size: 13px;
+  color: #6b7280;
 }
 
 .detail-grid {

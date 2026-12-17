@@ -1,14 +1,21 @@
 <script setup lang="ts">
 import {
+  IconArrowDown,
+  IconClipboardLine,
+  IconExternalLinkLine,
+  IconLink,
   Toast,
   VAlert,
   VButton,
+  VCard,
+  VDropdown,
+  VDropdownItem,
   VLoading,
   VSpace,
   VSwitch,
   VTag,
 } from "@halo-dev/components";
-import { onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import {
   type BaiduAuthStatus,
   type ConnectionTestResult,
@@ -35,6 +42,12 @@ const authorizeUrl = ref("");
 const authCode = ref("");
 const testResult = ref<ConnectionTestResult | null>(null);
 
+const retentionOptions: Array<{ label: string; value: RetentionMode }> = [
+  { label: "关闭（不自动清理远端旧备份）", value: "NONE" },
+  { label: "按最大保留份数", value: "COUNT" },
+  { label: "按保留天数", value: "DAYS" },
+];
+
 const form = reactive({
   enabled: false,
   appKey: "",
@@ -46,6 +59,12 @@ const form = reactive({
   retentionDays: 30,
   fallbackRefreshToken: "",
 });
+
+const selectedRetentionLabel = computed(
+  () =>
+    retentionOptions.find((o) => o.value === form.retentionMode)?.label ||
+    "关闭（不自动清理远端旧备份）"
+);
 
 function formatDateTime(iso?: string | null): string {
   if (!iso) {
@@ -118,6 +137,13 @@ async function handleGenerateAuthUrl() {
   }
 }
 
+function handleOpenAuthUrl() {
+  if (!authorizeUrl.value) {
+    return;
+  }
+  window.open(authorizeUrl.value, "_blank", "noopener,noreferrer");
+}
+
 async function handleCopyAuthUrl() {
   if (!authorizeUrl.value) {
     return;
@@ -183,19 +209,21 @@ onMounted(() => {
 
     <div v-else class="baidu-grid">
       <!-- 常规配置卡片 -->
-      <section class="panel-card">
-        <div class="panel-header">
-          <div>
-            <h3 class="panel-title">百度网盘存储配置</h3>
-            <p class="panel-desc">
-              使用百度网盘开放平台 REST API 直连，支持 4MB 流式分片上传与远端安全清理。
-            </p>
+      <VCard>
+        <template #header>
+          <div class="panel-header">
+            <div>
+              <h3 class="panel-title">百度网盘存储配置</h3>
+              <p class="panel-desc">
+                使用百度网盘开放平台 REST API 直连，支持 4MB 流式分片上传与远端安全清理。
+              </p>
+            </div>
+            <div class="switch-row">
+              <span class="switch-label">启用自动上传</span>
+              <VSwitch v-model="form.enabled" />
+            </div>
           </div>
-          <div class="switch-row">
-            <span class="switch-label">启用自动上传</span>
-            <VSwitch v-model="form.enabled" />
-          </div>
-        </div>
+        </template>
 
         <div class="form-grid">
           <div class="form-item">
@@ -254,11 +282,22 @@ onMounted(() => {
 
           <div class="form-item">
             <label class="field-label">远端保留策略</label>
-            <select v-model="form.retentionMode" class="field-input">
-              <option value="NONE">关闭（不自动清理远端旧备份）</option>
-              <option value="COUNT">按最大保留份数</option>
-              <option value="DAYS">按保留天数</option>
-            </select>
+            <VDropdown class="select-dropdown">
+              <button type="button" class="field-select-trigger">
+                <span>{{ selectedRetentionLabel }}</span>
+                <IconArrowDown class="caret-icon" />
+              </button>
+              <template #popper>
+                <VDropdownItem
+                  v-for="opt in retentionOptions"
+                  :key="opt.value"
+                  :selected="form.retentionMode === opt.value"
+                  @click="form.retentionMode = opt.value"
+                >
+                  {{ opt.label }}
+                </VDropdownItem>
+              </template>
+            </VDropdown>
           </div>
 
           <div v-if="form.retentionMode === 'COUNT'" class="form-item">
@@ -304,27 +343,31 @@ onMounted(() => {
           </div>
         </div>
 
-        <div class="panel-actions">
-          <VButton type="secondary" :loading="saving" @click="handleSaveConfig">
-            保存配置
-          </VButton>
-        </div>
-      </section>
+        <template #footer>
+          <div class="panel-actions">
+            <VButton type="secondary" :loading="saving" @click="handleSaveConfig">
+              保存配置
+            </VButton>
+          </div>
+        </template>
+      </VCard>
 
       <!-- OAuth 授权与连通性卡片 -->
-      <section class="panel-card">
-        <div class="panel-header">
-          <div>
-            <h3 class="panel-title">OAuth 2.0 授权与连通性测试</h3>
-            <p class="panel-desc">
-              先保存 AppKey / SecretKey 与应用名，再通过 oob 模式获取授权码完成绑定。动态 Token
-              将托管在 Halo 内部 Secret 中并自动续期。
-            </p>
+      <VCard>
+        <template #header>
+          <div class="panel-header">
+            <div>
+              <h3 class="panel-title">OAuth 2.0 授权与连通性测试</h3>
+              <p class="panel-desc">
+                先保存 AppKey / SecretKey 与应用名，再通过 oob 模式获取授权码完成绑定。动态 Token
+                将托管在 Halo 内部 Secret 中并自动续期。
+              </p>
+            </div>
+            <VTag :theme="authStatus?.authorized ? 'primary' : 'default'">
+              {{ authStatus?.authorized ? "已授权" : "未授权" }}
+            </VTag>
           </div>
-          <VTag :theme="authStatus?.authorized ? 'primary' : 'default'">
-            {{ authStatus?.authorized ? "已授权" : "未授权" }}
-          </VTag>
-        </div>
+        </template>
 
         <div class="status-box">
           <div class="status-row">
@@ -356,22 +399,24 @@ onMounted(() => {
             <VSpace>
               <VButton
                 type="default"
-                size="sm"
                 :loading="generatingUrl"
                 @click="handleGenerateAuthUrl"
               >
+                <template #icon>
+                  <IconLink class="btn-icon" />
+                </template>
                 生成授权链接
               </VButton>
-              <a
-                v-if="authorizeUrl"
-                :href="authorizeUrl"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="auth-link-btn"
-              >
+              <VButton v-if="authorizeUrl" type="secondary" @click="handleOpenAuthUrl">
+                <template #icon>
+                  <IconExternalLinkLine class="btn-icon" />
+                </template>
                 打开授权页面
-              </a>
-              <VButton v-if="authorizeUrl" type="default" size="sm" @click="handleCopyAuthUrl">
+              </VButton>
+              <VButton v-if="authorizeUrl" type="default" @click="handleCopyAuthUrl">
+                <template #icon>
+                  <IconClipboardLine class="btn-icon" />
+                </template>
                 复制链接
               </VButton>
             </VSpace>
@@ -406,7 +451,7 @@ onMounted(() => {
             <div class="step-title">第三步：验证连通性与远端目录权限</div>
             <VSpace>
               <VButton
-                type="primary"
+                type="secondary"
                 :loading="testingConnection"
                 @click="handleTestConnection"
               >
@@ -430,7 +475,7 @@ onMounted(() => {
             </div>
           </div>
         </div>
-      </section>
+      </VCard>
     </div>
   </div>
 </template>
@@ -446,24 +491,17 @@ onMounted(() => {
   gap: 16px;
 }
 
-.panel-card {
-  background: #ffffff;
-  border: 1px solid #e5e7eb;
-  border-radius: 8px;
-  padding: 20px;
-}
-
 .panel-header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 16px;
+  width: 100%;
 }
 
 .panel-title {
   margin: 0;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
   color: #111827;
 }
@@ -527,8 +565,39 @@ onMounted(() => {
 
   &:focus {
     outline: none;
-    border-color: #2563eb;
+    border-color: #111827;
   }
+}
+
+.select-dropdown {
+  width: 100%;
+}
+
+.field-select-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  font-size: 13px;
+  color: #111827;
+  background: #ffffff;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+
+  &:hover {
+    border-color: #9ca3af;
+    background: #f9fafb;
+  }
+}
+
+.caret-icon {
+  width: 16px;
+  height: 16px;
+  color: #6b7280;
+  flex-shrink: 0;
 }
 
 .field-hint {
@@ -537,7 +606,7 @@ onMounted(() => {
 }
 
 .panel-actions {
-  margin-top: 16px;
+  width: 100%;
   display: flex;
   justify-content: flex-end;
 }
@@ -582,19 +651,9 @@ onMounted(() => {
   color: #374151;
 }
 
-.auth-link-btn {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 12px;
-  border-radius: 6px;
-  background: #2563eb;
-  color: #ffffff;
-  font-size: 13px;
-  text-decoration: none;
-
-  &:hover {
-    background: #1d4ed8;
-  }
+.btn-icon {
+  width: 15px;
+  height: 15px;
 }
 
 .code-row {

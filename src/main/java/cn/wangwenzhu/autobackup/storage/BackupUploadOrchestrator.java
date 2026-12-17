@@ -107,7 +107,7 @@ public class BackupUploadOrchestrator {
             .collectList()
             .flatMap(enabledProviders -> {
                 if (enabledProviders.isEmpty()) {
-                    log.debug("No cloud storage channels enabled; skipping upload for backup {}",
+                    log.info("No cloud storage channels enabled; skipping upload for backup {}",
                         backupName);
                     return Mono.just(List.<BackupUploadLog>of());
                 }

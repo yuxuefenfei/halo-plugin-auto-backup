@@ -38,7 +38,8 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
 
     public AutoBackupTask(ExtensionClient client, BaseConfigService baseConfigService,
         UploadLogService uploadLogService) {
-        super(true);
+        // 启动/重启插件时不立即抢跑执行备份，避免在 Scheme 与 Reconciler 就绪前触发，也避免升级插件时产生冗余备份
+        super(false);
         this.client = client;
         this.baseConfigService = baseConfigService;
         this.uploadLogService = uploadLogService;
@@ -79,8 +80,8 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
     }
 
     /**
-     * 清理超出 maxBackupCount 的本地旧备份，但跳过仍处于 PENDING/UPLOADING 状态的记录以及刚创建的备份，
-     * 防止云端分片还在读取文件时被本地清理提前删掉导致上传失败。
+     * 清理超出 maxBackupCount 的本地旧备份，但跳过刚创建的备份、仍在打包中的备份（PENDING/RUNNING）
+     * 以及云端处于 PENDING/UPLOADING 状态的记录，防止打包或分片上传途中文件被提前删除。
      */
     void cleanupOldLocalBackupsSafely(String newlyCreatedBackupName) {
         AutoBackupConfig config = loadBaseConfigBlocking();
@@ -97,6 +98,7 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
             .skip(maxBackupCount)
             .filter(b -> b.getMetadata() != null && b.getMetadata().getName() != null)
             .filter(b -> !b.getMetadata().getName().equals(newlyCreatedBackupName))
+            .filter(b -> !isBackupInProgress(b))
             .filter(b -> {
                 boolean uploading = activeUploadBackupNames.contains(b.getMetadata().getName());
                 if (uploading) {
@@ -106,6 +108,12 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
                 return !uploading;
             })
             .forEach(client::delete);
+    }
+
+    private static boolean isBackupInProgress(Backup backup) {
+        Backup.Status status = backup.getStatus();
+        Backup.Phase phase = status != null ? status.getPhase() : null;
+        return phase == null || phase == Backup.Phase.PENDING || phase == Backup.Phase.RUNNING;
     }
 
     private AutoBackupConfig loadBaseConfigBlocking() {

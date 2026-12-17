@@ -225,9 +225,9 @@ onMounted(() => {
           <div class="toolbar-left">
             <VButton type="secondary" :loading="triggering" @click="handleTriggerNow">
               <template #icon>
-                <IconUpload class="btn-icon" />
+                <IconUpload class="button-svg-icon" />
               </template>
-              立即执行一次备份并上传
+              立即备份并上传
             </VButton>
           </div>
 
@@ -460,14 +460,15 @@ onMounted(() => {
   padding: 16px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 .tip-list {
   margin: 0;
-  padding-left: 4px;
+  padding-left: 2px;
   list-style: none;
-  line-height: 1.7;
+  font-size: 13px;
+  line-height: 1.55;
 }
 
 .card-toolbar {
@@ -477,6 +478,8 @@ onMounted(() => {
   justify-content: space-between;
   gap: 12px;
   width: 100%;
+  padding: 12px 16px;
+  box-sizing: border-box;
 }
 
 .toolbar-left {
@@ -490,9 +493,9 @@ onMounted(() => {
   align-items: center;
 }
 
-.btn-icon {
-  width: 16px;
-  height: 16px;
+.button-svg-icon {
+  width: 100%;
+  height: 100%;
 }
 
 .filter-trigger {

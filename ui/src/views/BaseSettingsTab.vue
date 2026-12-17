@@ -3,7 +3,6 @@ import {
   IconArrowDown,
   Toast,
   VButton,
-  VCard,
   VDropdown,
   VDropdownItem,
   VLoading,
@@ -83,57 +82,54 @@ onMounted(() => {
   <div class="base-settings-tab">
     <VLoading v-if="loading" />
 
-    <VCard v-else>
-      <template #header>
-        <div class="panel-header">
-          <div>
-            <h3 class="panel-title">基本设置</h3>
-            <p class="panel-desc">配置自动备份周期、本地最大保留数量与云端上传日志保留上限。</p>
-          </div>
-        </div>
-      </template>
+    <div v-else class="settings-container">
+      <div class="section-header">
+        <h3 class="section-title">基本设置</h3>
+        <p class="section-desc">配置自动备份周期、本地最大保留数量与云端上传日志保留上限。</p>
+      </div>
 
-      <div class="form-grid">
+      <div class="form-stack">
         <div class="form-item">
-          <label class="field-label">按天/小时</label>
-          <VDropdown class="select-dropdown">
-            <button type="button" class="field-select-trigger">
-              <span>{{ timeUnitLabel }}</span>
-              <IconArrowDown class="caret-icon" />
-            </button>
-            <template #popper>
-              <VDropdownItem
-                v-for="opt in timeUnitOptions"
-                :key="opt.value"
-                :selected="form.timeUnit === opt.value"
-                @click="form.timeUnit = opt.value"
-              >
-                {{ opt.label }}
-              </VDropdownItem>
-            </template>
-          </VDropdown>
-        </div>
-
-        <div class="form-item">
-          <label class="field-label">时间间隔</label>
-          <VDropdown class="select-dropdown">
-            <button type="button" class="field-select-trigger">
-              <span>{{ form.interval }} {{ timeUnitLabel }}</span>
-              <IconArrowDown class="caret-icon" />
-            </button>
-            <template #popper>
-              <div class="dropdown-scroll">
+          <label class="field-label">自动备份周期</label>
+          <div class="cycle-row">
+            <span class="cycle-text">每</span>
+            <VDropdown class="cycle-interval-dropdown">
+              <button type="button" class="field-select-trigger">
+                <span>{{ form.interval }}</span>
+                <IconArrowDown class="caret-icon" />
+              </button>
+              <template #popper>
+                <div class="dropdown-scroll">
+                  <VDropdownItem
+                    v-for="n in intervalOptions"
+                    :key="n"
+                    :selected="form.interval === n"
+                    @click="form.interval = n"
+                  >
+                    {{ n }}
+                  </VDropdownItem>
+                </div>
+              </template>
+            </VDropdown>
+            <VDropdown class="cycle-unit-dropdown">
+              <button type="button" class="field-select-trigger">
+                <span>{{ timeUnitLabel }}</span>
+                <IconArrowDown class="caret-icon" />
+              </button>
+              <template #popper>
                 <VDropdownItem
-                  v-for="n in intervalOptions"
-                  :key="n"
-                  :selected="form.interval === n"
-                  @click="form.interval = n"
+                  v-for="opt in timeUnitOptions"
+                  :key="opt.value"
+                  :selected="form.timeUnit === opt.value"
+                  @click="form.timeUnit = opt.value"
                 >
-                  {{ n }}
+                  {{ opt.label }}
                 </VDropdownItem>
-              </div>
-            </template>
-          </VDropdown>
+              </template>
+            </VDropdown>
+            <span class="cycle-text">执行一次自动备份</span>
+          </div>
+          <span class="field-hint">保存后将立即按新周期重新调度定时备份任务</span>
         </div>
 
         <div class="form-item">
@@ -150,7 +146,7 @@ onMounted(() => {
                 :selected="form.maxBackupCount === n"
                 @click="form.maxBackupCount = n"
               >
-                {{ n }}
+                {{ n }} 份
               </VDropdownItem>
             </template>
           </VDropdown>
@@ -170,44 +166,47 @@ onMounted(() => {
         </div>
       </div>
 
-      <template #footer>
-        <div class="panel-actions">
-          <VButton type="secondary" :loading="saving" @click="handleSave">保存</VButton>
-        </div>
-      </template>
-    </VCard>
+      <div class="form-actions">
+        <VButton type="secondary" :loading="saving" @click="handleSave">保存</VButton>
+      </div>
+    </div>
   </div>
 </template>
 
 <style lang="scss" scoped>
 .base-settings-tab {
-  padding: 16px;
+  padding: 20px 24px;
 }
 
-.panel-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  width: 100%;
+.settings-container {
+  max-width: 560px;
 }
 
-.panel-title {
+.section-header {
+  padding-bottom: 16px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid #f3f4f6;
+}
+
+.section-title {
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
   color: #111827;
+  line-height: 1.4;
 }
 
-.panel-desc {
+.section-desc {
   margin: 4px 0 0;
   font-size: 13px;
   color: #6b7280;
+  line-height: 1.5;
 }
 
-.form-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 16px;
+.form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
 }
 
 .form-item {
@@ -222,20 +221,24 @@ onMounted(() => {
   color: #374151;
 }
 
-.field-input {
-  width: 100%;
-  padding: 8px 10px;
-  border: 1px solid #d1d5db;
-  border-radius: 6px;
-  font-size: 13px;
-  color: #111827;
-  background: #ffffff;
-  box-sizing: border-box;
+.cycle-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
 
-  &:focus {
-    outline: none;
-    border-color: #111827;
-  }
+.cycle-text {
+  font-size: 13px;
+  color: #4b5563;
+}
+
+.cycle-interval-dropdown {
+  width: 96px;
+}
+
+.cycle-unit-dropdown {
+  width: 108px;
 }
 
 .select-dropdown {
@@ -247,23 +250,48 @@ onMounted(() => {
   overflow-y: auto;
 }
 
+.field-input,
 .field-select-trigger {
   width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 10px;
+  height: 36px;
+  padding: 0 12px;
   border: 1px solid #d1d5db;
   border-radius: 6px;
   font-size: 13px;
   color: #111827;
   background: #ffffff;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.field-input {
+  &:hover {
+    border-color: #9ca3af;
+  }
+
+  &:focus {
+    outline: none;
+    border-color: #111827;
+    box-shadow: 0 0 0 2px rgba(17, 24, 39, 0.08);
+  }
+}
+
+.field-select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
 
   &:hover {
     border-color: #9ca3af;
     background: #f9fafb;
+  }
+
+  &:focus-visible {
+    outline: none;
+    border-color: #111827;
+    box-shadow: 0 0 0 2px rgba(17, 24, 39, 0.08);
   }
 }
 
@@ -277,11 +305,14 @@ onMounted(() => {
 .field-hint {
   font-size: 12px;
   color: #6b7280;
+  line-height: 1.5;
 }
 
-.panel-actions {
-  width: 100%;
+.form-actions {
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid #f3f4f6;
   display: flex;
-  justify-content: flex-end;
+  justify-content: flex-start;
 }
 </style>

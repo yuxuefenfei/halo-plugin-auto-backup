@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import {
   IconArrowDown,
+  IconArrowRight,
   IconClipboardLine,
   IconExternalLinkLine,
   IconLink,
   Toast,
   VAlert,
   VButton,
-  VCard,
   VDropdown,
   VDropdownItem,
   VLoading,
@@ -35,6 +35,7 @@ const saving = ref(false);
 const generatingUrl = ref(false);
 const bindingCode = ref(false);
 const testingConnection = ref(false);
+const showAdvanced = ref(false);
 
 const maskedInfo = ref<MaskedBaiduConfig | null>(null);
 const authStatus = ref<BaiduAuthStatus | null>(null);
@@ -207,25 +208,23 @@ onMounted(() => {
   <div class="baidu-tab">
     <VLoading v-if="loading" />
 
-    <div v-else class="baidu-grid">
-      <!-- 常规配置卡片 -->
-      <VCard>
-        <template #header>
-          <div class="panel-header">
-            <div>
-              <h3 class="panel-title">百度网盘存储配置</h3>
-              <p class="panel-desc">
-                使用百度网盘开放平台 REST API 直连，支持 4MB 流式分片上传与远端安全清理。
-              </p>
-            </div>
-            <div class="switch-row">
-              <span class="switch-label">启用自动上传</span>
-              <VSwitch v-model="form.enabled" />
-            </div>
+    <div v-else class="settings-container">
+      <!-- 常规配置分区 -->
+      <section class="settings-section">
+        <div class="section-header">
+          <div>
+            <h3 class="section-title">百度网盘存储配置</h3>
+            <p class="section-desc">
+              使用百度网盘开放平台 REST API 直连，支持 4MB 流式分片上传与远端安全清理。
+            </p>
           </div>
-        </template>
+          <div class="switch-row">
+            <span class="switch-label">启用自动上传</span>
+            <VSwitch v-model="form.enabled" />
+          </div>
+        </div>
 
-        <div class="form-grid">
+        <div class="form-stack">
           <div class="form-item">
             <label class="field-label">AppKey</label>
             <input
@@ -322,52 +321,60 @@ onMounted(() => {
             />
           </div>
 
-          <div class="form-item form-item-full">
-            <label class="field-label">
-              兜底 Refresh Token（可选）
+          <div class="advanced-block">
+            <button
+              type="button"
+              class="advanced-toggle"
+              @click="showAdvanced = !showAdvanced"
+            >
+              <IconArrowDown v-if="showAdvanced" class="toggle-icon" />
+              <IconArrowRight v-else class="toggle-icon" />
+              <span>高级选项（兜底 Refresh Token）</span>
               <span v-if="maskedInfo?.hasFallbackRefreshToken" class="secret-badge">
                 已配置（{{ maskedInfo.maskedFallbackRefreshToken }}）
               </span>
-            </label>
-            <input
-              v-model="form.fallbackRefreshToken"
-              type="password"
-              autocomplete="new-password"
-              class="field-input"
-              :placeholder="
-                maskedInfo?.hasFallbackRefreshToken
-                  ? '留空则保持现有兜底 refresh_token 不变'
-                  : '仅在未走 OAuth 授权码流程或内部 Token 丢失时作为兜底使用'
-              "
-            />
+            </button>
+
+            <div v-if="showAdvanced" class="advanced-body">
+              <div class="form-item">
+                <label class="field-label">兜底 Refresh Token（可选）</label>
+                <input
+                  v-model="form.fallbackRefreshToken"
+                  type="password"
+                  autocomplete="new-password"
+                  class="field-input"
+                  :placeholder="
+                    maskedInfo?.hasFallbackRefreshToken
+                      ? '留空则保持现有兜底 refresh_token 不变'
+                      : '仅在未走 OAuth 授权码流程或内部 Token 丢失时作为兜底使用'
+                  "
+                />
+              </div>
+            </div>
           </div>
         </div>
 
-        <template #footer>
-          <div class="panel-actions">
-            <VButton type="secondary" :loading="saving" @click="handleSaveConfig">
-              保存配置
-            </VButton>
-          </div>
-        </template>
-      </VCard>
+        <div class="form-actions">
+          <VButton type="secondary" :loading="saving" @click="handleSaveConfig">
+            保存配置
+          </VButton>
+        </div>
+      </section>
 
-      <!-- OAuth 授权与连通性卡片 -->
-      <VCard>
-        <template #header>
-          <div class="panel-header">
-            <div>
-              <h3 class="panel-title">OAuth 2.0 授权与连通性测试</h3>
-              <p class="panel-desc">
-                先保存 AppKey / SecretKey 与应用名，再通过 oob 模式获取授权码完成绑定。动态 Token
-                将托管在 Halo 内部 Secret 中并自动续期。
-              </p>
-            </div>
-            <VTag :theme="authStatus?.authorized ? 'primary' : 'default'">
-              {{ authStatus?.authorized ? "已授权" : "未授权" }}
-            </VTag>
+      <!-- OAuth 授权与连通性分区 -->
+      <section class="settings-section section-divider">
+        <div class="section-header">
+          <div>
+            <h3 class="section-title">OAuth 2.0 授权与连通性测试</h3>
+            <p class="section-desc">
+              先保存 AppKey / SecretKey 与应用名，再通过 oob 模式获取授权码完成绑定。动态 Token
+              将托管在 Halo 内部 Secret 中并自动续期。
+            </p>
           </div>
-        </template>
+          <VTag :theme="authStatus?.authorized ? 'primary' : 'default'">
+            {{ authStatus?.authorized ? "已授权" : "未授权" }}
+          </VTag>
+        </div>
 
         <div class="status-box">
           <div class="status-row">
@@ -403,19 +410,19 @@ onMounted(() => {
                 @click="handleGenerateAuthUrl"
               >
                 <template #icon>
-                  <IconLink class="btn-icon" />
+                  <IconLink class="button-svg-icon" />
                 </template>
                 生成授权链接
               </VButton>
               <VButton v-if="authorizeUrl" type="secondary" @click="handleOpenAuthUrl">
                 <template #icon>
-                  <IconExternalLinkLine class="btn-icon" />
+                  <IconExternalLinkLine class="button-svg-icon" />
                 </template>
                 打开授权页面
               </VButton>
               <VButton v-if="authorizeUrl" type="default" @click="handleCopyAuthUrl">
                 <template #icon>
-                  <IconClipboardLine class="btn-icon" />
+                  <IconClipboardLine class="button-svg-icon" />
                 </template>
                 复制链接
               </VButton>
@@ -475,41 +482,54 @@ onMounted(() => {
             </div>
           </div>
         </div>
-      </VCard>
+      </section>
     </div>
   </div>
 </template>
 
 <style lang="scss" scoped>
 .baidu-tab {
-  padding: 16px;
+  padding: 20px 24px;
 }
 
-.baidu-grid {
+.settings-container {
+  max-width: 600px;
+}
+
+.settings-section {
   display: flex;
   flex-direction: column;
-  gap: 16px;
 }
 
-.panel-header {
+.section-divider {
+  margin-top: 28px;
+  padding-top: 24px;
+  border-top: 1px solid #e5e7eb;
+}
+
+.section-header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
-  width: 100%;
+  padding-bottom: 14px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid #f3f4f6;
 }
 
-.panel-title {
+.section-title {
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
   color: #111827;
+  line-height: 1.4;
 }
 
-.panel-desc {
+.section-desc {
   margin: 4px 0 0;
   font-size: 13px;
   color: #6b7280;
+  line-height: 1.5;
 }
 
 .switch-row {
@@ -517,6 +537,7 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+  padding-top: 2px;
 }
 
 .switch-label {
@@ -524,20 +545,16 @@ onMounted(() => {
   color: #374151;
 }
 
-.form-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: 14px;
+.form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 
 .form-item {
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-
-.form-item-full {
-  grid-column: 1 / -1;
 }
 
 .field-label {
@@ -553,19 +570,29 @@ onMounted(() => {
   color: #059669;
 }
 
-.field-input {
+.field-input,
+.field-select-trigger {
   width: 100%;
-  padding: 8px 10px;
+  height: 36px;
+  padding: 0 12px;
   border: 1px solid #d1d5db;
   border-radius: 6px;
   font-size: 13px;
   color: #111827;
   background: #ffffff;
   box-sizing: border-box;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.field-input {
+  &:hover {
+    border-color: #9ca3af;
+  }
 
   &:focus {
     outline: none;
     border-color: #111827;
+    box-shadow: 0 0 0 2px rgba(17, 24, 39, 0.08);
   }
 }
 
@@ -574,22 +601,21 @@ onMounted(() => {
 }
 
 .field-select-trigger {
-  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 10px;
-  border: 1px solid #d1d5db;
-  border-radius: 6px;
-  font-size: 13px;
-  color: #111827;
-  background: #ffffff;
+  gap: 8px;
   cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
 
   &:hover {
     border-color: #9ca3af;
     background: #f9fafb;
+  }
+
+  &:focus-visible {
+    outline: none;
+    border-color: #111827;
+    box-shadow: 0 0 0 2px rgba(17, 24, 39, 0.08);
   }
 }
 
@@ -603,25 +629,68 @@ onMounted(() => {
 .field-hint {
   font-size: 12px;
   color: #6b7280;
+  line-height: 1.5;
 }
 
-.panel-actions {
-  width: 100%;
+.advanced-block {
+  padding-top: 2px;
+}
+
+.advanced-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+  border: none;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 500;
+  color: #4b5563;
+  cursor: pointer;
+  transition: color 0.15s ease;
+
+  &:hover {
+    color: #111827;
+  }
+}
+
+.toggle-icon {
+  width: 15px;
+  height: 15px;
+  color: #6b7280;
+}
+
+.advanced-body {
+  margin-top: 10px;
+  padding: 12px 14px;
+  background: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+}
+
+.form-actions {
+  margin-top: 20px;
   display: flex;
-  justify-content: flex-end;
+  justify-content: flex-start;
 }
 
 .status-box {
   background: #f9fafb;
   border: 1px solid #e5e7eb;
-  border-radius: 6px;
+  border-radius: 8px;
   padding: 12px 14px;
   margin-bottom: 16px;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
   font-size: 13px;
   color: #374151;
+}
+
+.status-row {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .status-key {
@@ -631,7 +700,7 @@ onMounted(() => {
 .oauth-steps {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .step-block {
@@ -651,9 +720,9 @@ onMounted(() => {
   color: #374151;
 }
 
-.btn-icon {
-  width: 15px;
-  height: 15px;
+.button-svg-icon {
+  width: 100%;
+  height: 100%;
 }
 
 .code-row {
@@ -664,5 +733,11 @@ onMounted(() => {
 
 .test-result {
   margin-top: 6px;
+}
+
+@media (max-width: 640px) {
+  .status-box {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

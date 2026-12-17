@@ -2,6 +2,7 @@ package cn.wangwenzhu.autobackup.storage.baidu;
 
 import cn.wangwenzhu.autobackup.storage.SecretMasker;
 import cn.wangwenzhu.autobackup.storage.StorageException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -28,7 +29,8 @@ public class BaiduNetdiskConfigService {
     private static final String KEY_CONFIG_JSON = "config";
 
     private final ReactiveExtensionClient client;
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = new ObjectMapper()
+        .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
     public BaiduNetdiskConfigService(ReactiveExtensionClient client) {
         this.client = client;

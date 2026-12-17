@@ -17,6 +17,7 @@ import okhttp3.mockwebserver.MockWebServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import cn.wangwenzhu.autobackup.storage.StorageException;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -111,5 +112,25 @@ class BaiduOAuthServiceTest {
                 assertThat(status.expiresAt()).isEqualTo(Instant.parse("2026-12-16T09:00:00Z"));
             })
             .verifyComplete();
+    }
+
+    @Test
+    void exchangeAuthorizationCode_surfacesBaiduErrorOnHttp400AsNonRetryable() {
+        mockServer.enqueue(new MockResponse()
+            .setResponseCode(400)
+            .addHeader("Content-Type", "application/json")
+            .setBody("""
+                {"error":"invalid_grant","error_description":"authorization code expired"}
+                """));
+
+        StepVerifier.create(oauthService.exchangeAuthorizationCode("expired-code"))
+            .expectErrorSatisfies(err -> {
+                assertThat(err).isInstanceOf(StorageException.class);
+                StorageException se = (StorageException) err;
+                assertThat(se.isRetryable()).isFalse();
+                assertThat(se.getErrorCode()).isEqualTo("BAIDU_OAUTH_invalid_grant");
+                assertThat(se.getMessage()).contains("authorization code expired");
+            })
+            .verify();
     }
 }

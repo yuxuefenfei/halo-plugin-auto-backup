@@ -189,30 +189,45 @@ public class BaiduOAuthService {
     private Mono<BaiduTokenState> requestTokenEndpoint(String uri) {
         return webClient.get()
             .uri(uri)
-            .retrieve()
-            .bodyToMono(String.class)
-            .map(this::parseJson)
-            .map(node -> {
-                if (node.has("error")) {
-                    String err = node.path("error").asText("OAUTH_ERROR");
-                    String desc = node.path("error_description").asText("百度 OAuth 授权请求失败");
-                    throw StorageException.nonRetryable("BAIDU_OAUTH_" + err,
-                        "百度 OAuth 失败: " + SecretMasker.sanitize(desc));
-                }
-                String accessToken = node.path("access_token").asText("");
-                String refreshToken = node.path("refresh_token").asText("");
-                long expiresIn = node.path("expires_in").asLong(0L);
-                String scope = node.path("scope").asText("");
-                if (accessToken.isBlank()) {
-                    throw StorageException.nonRetryable("BAIDU_OAUTH_INVALID_RESPONSE",
-                        "百度 OAuth 返回结果缺少 access_token");
-                }
-                Instant now = clock.instant();
-                Instant expiresAt = expiresIn > 0
-                    ? now.plusSeconds(expiresIn)
-                    : now.plus(Duration.ofDays(30));
-                return new BaiduTokenState(accessToken, refreshToken, expiresAt, now, scope);
-            })
+            .exchangeToMono(response -> response.bodyToMono(String.class)
+                .defaultIfEmpty("")
+                .map(body -> {
+                    int statusCode = response.statusCode().value();
+                    JsonNode node = parseJsonIfPresent(body, statusCode);
+                    if (node != null && node.has("error")) {
+                        String err = node.path("error").asText("OAUTH_ERROR");
+                        String desc = node.path("error_description").asText("百度 OAuth 授权请求失败");
+                        throw StorageException.nonRetryable("BAIDU_OAUTH_" + err,
+                            "百度 OAuth 失败: " + SecretMasker.sanitize(desc));
+                    }
+                    if (response.statusCode().is4xxClientError()) {
+                        throw StorageException.nonRetryable("BAIDU_OAUTH_HTTP_" + statusCode,
+                            "百度 OAuth 请求被拒绝 (HTTP " + statusCode + "): "
+                                + SecretMasker.sanitize(body));
+                    }
+                    if (response.statusCode().is5xxServerError()) {
+                        throw StorageException.retryable("BAIDU_OAUTH_HTTP_" + statusCode,
+                            "百度 OAuth 服务暂时不可用 (HTTP " + statusCode + "): "
+                                + SecretMasker.sanitize(body), null);
+                    }
+                    if (node == null) {
+                        throw StorageException.nonRetryable("BAIDU_OAUTH_EMPTY_RESPONSE",
+                            "百度 OAuth 返回空响应");
+                    }
+                    String accessToken = node.path("access_token").asText("");
+                    String refreshToken = node.path("refresh_token").asText("");
+                    long expiresIn = node.path("expires_in").asLong(0L);
+                    String scope = node.path("scope").asText("");
+                    if (accessToken.isBlank()) {
+                        throw StorageException.nonRetryable("BAIDU_OAUTH_INVALID_RESPONSE",
+                            "百度 OAuth 返回结果缺少 access_token");
+                    }
+                    Instant now = clock.instant();
+                    Instant expiresAt = expiresIn > 0
+                        ? now.plusSeconds(expiresIn)
+                        : now.plus(Duration.ofDays(30));
+                    return new BaiduTokenState(accessToken, refreshToken, expiresAt, now, scope);
+                }))
             .onErrorMap(err -> {
                 if (err instanceof StorageException) {
                     return err;
@@ -222,10 +237,19 @@ public class BaiduOAuthService {
             });
     }
 
-    private JsonNode parseJson(String body) {
+    private JsonNode parseJsonIfPresent(String body, int statusCode) {
+        if (body == null || body.isBlank()) {
+            return null;
+        }
         try {
             return objectMapper.readTree(body);
         } catch (Exception e) {
+            if (statusCode >= 400 && statusCode < 500) {
+                return null;
+            }
+            if (statusCode >= 500) {
+                return null;
+            }
             throw StorageException.nonRetryable("BAIDU_OAUTH_INVALID_JSON",
                 "解析百度 OAuth 响应 JSON 失败: " + SecretMasker.sanitize(e.getMessage()));
         }

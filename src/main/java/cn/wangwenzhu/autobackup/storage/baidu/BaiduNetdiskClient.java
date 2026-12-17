@@ -80,6 +80,7 @@ public class BaiduNetdiskClient {
             .codecs(cfg -> cfg.defaultCodecs().maxInMemorySize(2 * 1024 * 1024))
             .build();
         return WebClient.builder()
+            .defaultHeader("User-Agent", "pan.baidu.com")
             .exchangeStrategies(strategies)
             .build();
     }

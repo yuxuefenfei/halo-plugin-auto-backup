@@ -1,6 +1,7 @@
 package cn.wangwenzhu.autobackup;
 
 import cn.wangwenzhu.autobackup.storage.StorageException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.HashMap;
 import java.util.Map;
@@ -23,7 +24,8 @@ public class BaseConfigService {
     public static final String GROUP_KEY = "base";
 
     private final ReactiveExtensionClient client;
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = new ObjectMapper()
+        .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
     public BaseConfigService(ReactiveExtensionClient client) {
         this.client = client;

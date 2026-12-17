@@ -67,6 +67,34 @@ const selectedRetentionLabel = computed(
     "关闭（不自动清理远端旧备份）"
 );
 
+const previewRemotePath = computed(() => {
+  const app = form.appName.trim() || "<应用名>";
+  const dir = form.remoteDir.trim().replace(/^\/+|\/+$/g, "");
+  return dir ? `/apps/${app}/${dir}/` : `/apps/${app}/`;
+});
+
+const hasUnsavedChanges = computed(() => {
+  const saved = maskedInfo.value;
+  if (!saved) {
+    return false;
+  }
+  return (
+    form.enabled !== saved.enabled ||
+    form.appKey.trim() !== (saved.appKey || "") ||
+    form.secretKey.trim().length > 0 ||
+    form.appName.trim() !== (saved.appName || "") ||
+    form.remoteDir.trim() !== (saved.remoteDir ?? "halo-backups") ||
+    form.retentionMode !== ((saved.retentionMode || "NONE") as RetentionMode) ||
+    Number(form.retentionCount) !== (saved.retentionCount || 5) ||
+    Number(form.retentionDays) !== (saved.retentionDays || 30) ||
+    form.fallbackRefreshToken.trim().length > 0
+  );
+});
+
+const canTestConnection = computed(
+  () => Boolean(authStatus.value?.authorized || authStatus.value?.hasFallbackRefreshToken)
+);
+
 function formatDateTime(iso?: string | null): string {
   if (!iso) {
     return "-";
@@ -101,6 +129,12 @@ async function loadData() {
 }
 
 async function handleSaveConfig() {
+  const hasSecret = Boolean(form.secretKey.trim() || maskedInfo.value?.hasSecretKey);
+  if (form.enabled && (!form.appKey.trim() || !hasSecret || !form.appName.trim())) {
+    Toast.warning("启用自动上传前，请先填写 AppKey、SecretKey 与应用名称");
+    return;
+  }
+
   saving.value = true;
   try {
     const updated = await updateBaiduConfig({
@@ -215,18 +249,32 @@ onMounted(() => {
           <div>
             <h3 class="section-title">百度网盘存储配置</h3>
             <p class="section-desc">
-              使用百度网盘开放平台 REST API 直连，支持 4MB 流式分片上传与远端安全清理。
+              百度网盘开放平台 REST API 直连，支持 4MB 流式分片上传与远端清理。
+              <a
+                href="https://pan.baidu.com/union/console/applist"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="external-link"
+              >
+                前往开放平台 ↗
+              </a>
             </p>
-          </div>
-          <div class="switch-row">
-            <span class="switch-label">启用自动上传</span>
-            <VSwitch v-model="form.enabled" />
           </div>
         </div>
 
         <div class="form-stack">
+          <div class="switch-field">
+            <div class="switch-field-info">
+              <label class="field-label">启用自动上传</label>
+              <span class="field-hint">开启后，自动备份打包完成将自动上传至百度网盘</span>
+            </div>
+            <VSwitch v-model="form.enabled" />
+          </div>
+
           <div class="form-item">
-            <label class="field-label">AppKey</label>
+            <label class="field-label">
+              AppKey <span class="required-mark">*</span>
+            </label>
             <input
               v-model="form.appKey"
               type="text"
@@ -237,7 +285,7 @@ onMounted(() => {
 
           <div class="form-item">
             <label class="field-label">
-              SecretKey
+              SecretKey <span class="required-mark">*</span>
               <span v-if="maskedInfo?.hasSecretKey" class="secret-badge">
                 已配置（{{ maskedInfo.maskedSecretKey }}）
               </span>
@@ -256,7 +304,9 @@ onMounted(() => {
           </div>
 
           <div class="form-item">
-            <label class="field-label">开放平台应用名称（appName）</label>
+            <label class="field-label">
+              开放平台应用名称（appName）<span class="required-mark">*</span>
+            </label>
             <input
               v-model="form.appName"
               type="text"
@@ -273,9 +323,8 @@ onMounted(() => {
               class="field-input"
               placeholder="例如：halo-backups（可留空）"
             />
-            <span class="field-hint">
-              实际上传路径：/apps/{{ form.appName || "<应用名>"
-              }}{{ form.remoteDir ? "/" + form.remoteDir.replace(/^\/+|\/+$/g, "") : "" }}/
+            <span class="field-hint path-preview">
+              实际上传路径：<code class="path-code">{{ previewRemotePath }}</code>
             </span>
           </div>
 
@@ -358,6 +407,7 @@ onMounted(() => {
           <VButton type="secondary" :loading="saving" @click="handleSaveConfig">
             保存配置
           </VButton>
+          <span v-if="hasUnsavedChanges" class="unsaved-tip">有未保存的配置变更</span>
         </div>
       </section>
 
@@ -367,8 +417,8 @@ onMounted(() => {
           <div>
             <h3 class="section-title">OAuth 2.0 授权与连通性测试</h3>
             <p class="section-desc">
-              先保存 AppKey / SecretKey 与应用名，再通过 oob 模式获取授权码完成绑定。动态 Token
-              将托管在 Halo 内部 Secret 中并自动续期。
+              先保存 AppKey / SecretKey 与应用名，再按步骤获取授权码完成绑定。动态 Token 将托管在
+              Halo 内部 Secret 中并自动续期。
             </p>
           </div>
           <VTag :theme="authStatus?.authorized ? 'primary' : 'default'">
@@ -376,33 +426,45 @@ onMounted(() => {
           </VTag>
         </div>
 
-        <div class="status-box">
+        <div v-if="hasUnsavedChanges" class="unsaved-banner">
+          上方存储配置存在未保存的修改，请先点击「保存配置」再进行授权或测试连接。
+        </div>
+
+        <div v-if="authStatus?.authorized" class="status-box">
           <div class="status-row">
             <span class="status-key">当前状态：</span>
-            <span>
-              {{ authStatus?.authorized ? "已完成 OAuth 授权" : "尚未绑定动态 Token" }}
-              <template v-if="!authStatus?.authorized && authStatus?.hasFallbackRefreshToken">
-                （已配置兜底 Refresh Token）
-              </template>
-            </span>
+            <span>已完成 OAuth 授权</span>
           </div>
           <div class="status-row">
             <span class="status-key">Access Token 摘要：</span>
-            <code>{{ authStatus?.maskedAccessToken || "-" }}</code>
+            <code>{{ authStatus.maskedAccessToken || "-" }}</code>
           </div>
           <div class="status-row">
             <span class="status-key">Token 到期时间：</span>
-            <span>{{ formatDateTime(authStatus?.expiresAt) }}</span>
+            <span>{{ formatDateTime(authStatus.expiresAt) }}</span>
           </div>
           <div class="status-row">
             <span class="status-key">最近更新时间：</span>
-            <span>{{ formatDateTime(authStatus?.updatedAt) }}</span>
+            <span>{{ formatDateTime(authStatus.updatedAt) }}</span>
           </div>
+        </div>
+
+        <div v-else class="status-box-empty">
+          <span class="status-key">当前状态：</span>
+          <span>
+            尚未绑定动态 Token，请按下方步骤完成 OAuth 授权
+            <template v-if="authStatus?.hasFallbackRefreshToken">
+              （已配置兜底 Refresh Token）
+            </template>
+          </span>
         </div>
 
         <div class="oauth-steps">
           <div class="step-block">
-            <div class="step-title">第一步：生成授权链接（oob 模式）</div>
+            <div class="step-title">
+              <span class="step-badge">1</span>
+              <span>生成授权链接（oob 模式）</span>
+            </div>
             <VSpace>
               <VButton
                 type="default"
@@ -436,7 +498,10 @@ onMounted(() => {
           </div>
 
           <div class="step-block">
-            <div class="step-title">第二步：回填授权码并完成绑定</div>
+            <div class="step-title">
+              <span class="step-badge">2</span>
+              <span>回填授权码并完成绑定</span>
+            </div>
             <div class="code-row">
               <input
                 v-model="authCode"
@@ -446,6 +511,8 @@ onMounted(() => {
               />
               <VButton
                 type="secondary"
+                class="shrink-btn"
+                :disabled="!authCode.trim()"
                 :loading="bindingCode"
                 @click="handleBindAuthCode"
               >
@@ -455,16 +522,23 @@ onMounted(() => {
           </div>
 
           <div class="step-block">
-            <div class="step-title">第三步：验证连通性与远端目录权限</div>
-            <VSpace>
+            <div class="step-title">
+              <span class="step-badge">3</span>
+              <span>验证连通性与远端目录权限</span>
+            </div>
+            <div class="test-row">
               <VButton
-                type="secondary"
+                type="default"
+                :disabled="!canTestConnection"
                 :loading="testingConnection"
                 @click="handleTestConnection"
               >
                 测试连接
               </VButton>
-            </VSpace>
+              <span v-if="!canTestConnection" class="field-hint">
+                完成 OAuth 授权或配置兜底 Refresh Token 后可测试
+              </span>
+            </div>
             <div v-if="testResult" class="test-result">
               <VAlert
                 :type="testResult.success ? 'success' : 'error'"
@@ -529,26 +603,41 @@ onMounted(() => {
   margin: 4px 0 0;
   font-size: 13px;
   color: #6b7280;
-  line-height: 1.5;
+  line-height: 1.55;
 }
 
-.switch-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-  padding-top: 2px;
-}
+.external-link {
+  margin-left: 4px;
+  color: #2563eb;
+  text-decoration: none;
+  white-space: nowrap;
 
-.switch-label {
-  font-size: 13px;
-  color: #374151;
+  &:hover {
+    text-decoration: underline;
+  }
 }
 
 .form-stack {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.switch-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 14px;
+  background: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+}
+
+.switch-field-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .form-item {
@@ -561,6 +650,11 @@ onMounted(() => {
   font-size: 13px;
   font-weight: 500;
   color: #374151;
+}
+
+.required-mark {
+  color: #dc2626;
+  margin-left: 2px;
 }
 
 .secret-badge {
@@ -632,6 +726,22 @@ onMounted(() => {
   line-height: 1.5;
 }
 
+.path-preview {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.path-code {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #f3f4f6;
+  color: #1f2937;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
 .advanced-block {
   padding-top: 2px;
 }
@@ -671,7 +781,24 @@ onMounted(() => {
 .form-actions {
   margin-top: 20px;
   display: flex;
-  justify-content: flex-start;
+  align-items: center;
+  gap: 12px;
+}
+
+.unsaved-tip {
+  font-size: 12px;
+  color: #d97706;
+}
+
+.unsaved-banner {
+  margin-bottom: 14px;
+  padding: 8px 12px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 6px;
+  font-size: 12px;
+  color: #92400e;
+  line-height: 1.5;
 }
 
 .status-box {
@@ -687,6 +814,17 @@ onMounted(() => {
   color: #374151;
 }
 
+.status-box-empty {
+  background: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  font-size: 13px;
+  color: #4b5563;
+  line-height: 1.5;
+}
+
 .status-row {
   min-width: 0;
   overflow: hidden;
@@ -700,7 +838,7 @@ onMounted(() => {
 .oauth-steps {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 .step-block {
@@ -710,9 +848,27 @@ onMounted(() => {
 }
 
 .step-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 13px;
   font-weight: 600;
   color: #1f2937;
+}
+
+.step-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: #f3f4f6;
+  border: 1px solid #d1d5db;
+  color: #374151;
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
 }
 
 .readonly-url {
@@ -729,6 +885,17 @@ onMounted(() => {
   display: flex;
   gap: 10px;
   align-items: center;
+}
+
+.shrink-btn {
+  flex-shrink: 0;
+}
+
+.test-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
 .test-result {

@@ -123,12 +123,12 @@ public class BaiduOAuthService {
         return tokenStore.load()
             .flatMap(state -> {
                 if (state.isValidAt(clock.instant(), REFRESH_AHEAD_WINDOW)) {
-                    return Mono.just(state.getAccessToken());
+                    return Mono.just(state.accessToken());
                 }
-                return refreshAccessTokenLocked().map(BaiduTokenState::getAccessToken);
+                return refreshAccessTokenLocked().map(BaiduTokenState::accessToken);
             })
             .switchIfEmpty(Mono.defer(() ->
-                refreshAccessTokenLocked().map(BaiduTokenState::getAccessToken)));
+                refreshAccessTokenLocked().map(BaiduTokenState::accessToken)));
     }
 
     /**
@@ -158,8 +158,8 @@ public class BaiduOAuthService {
                 validateAppCredentials(config);
                 return tokenStore.load()
                     .map(state -> {
-                        if (state.getRefreshToken() != null && !state.getRefreshToken().isBlank()) {
-                            return state.getRefreshToken();
+                        if (state.refreshToken() != null && !state.refreshToken().isBlank()) {
+                            return state.refreshToken();
                         }
                         return config.getFallbackRefreshToken();
                     })
@@ -270,15 +270,15 @@ public class BaiduOAuthService {
     private AuthStatus toAuthStatus(BaiduTokenState state, BaiduNetdiskConfig config) {
         boolean hasFallback = config.getFallbackRefreshToken() != null
             && !config.getFallbackRefreshToken().isBlank();
-        if (state == null || state.getAccessToken() == null || state.getAccessToken().isBlank()) {
+        if (state == null || state.accessToken() == null || state.accessToken().isBlank()) {
             return new AuthStatus(false, null, null, hasFallback, "");
         }
         return new AuthStatus(
             true,
-            state.getExpiresAt(),
-            state.getUpdatedAt(),
+            state.expiresAt(),
+            state.updatedAt(),
             hasFallback,
-            SecretMasker.mask(state.getAccessToken())
+            SecretMasker.mask(state.accessToken())
         );
     }
 }

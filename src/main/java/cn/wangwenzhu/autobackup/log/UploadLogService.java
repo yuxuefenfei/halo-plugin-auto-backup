@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
@@ -26,15 +27,13 @@ import run.halo.app.extension.index.query.Queries;
  */
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class UploadLogService {
 
     public static final int DEFAULT_MAX_LOG_COUNT = 200;
 
     private final ReactiveExtensionClient client;
 
-    public UploadLogService(ReactiveExtensionClient client) {
-        this.client = client;
-    }
 
     public Mono<BackupUploadLog> createLog(String batchId, String backupName,
         String backupFilename, long fileSize, StorageChannelType channel) {

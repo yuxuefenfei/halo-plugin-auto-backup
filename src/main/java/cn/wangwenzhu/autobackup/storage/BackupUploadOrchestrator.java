@@ -6,7 +6,6 @@ import cn.wangwenzhu.autobackup.log.BackupUploadLog;
 import cn.wangwenzhu.autobackup.log.UploadLogService;
 import cn.wangwenzhu.autobackup.log.UploadStatus;
 import java.io.IOException;
-import java.net.SocketTimeoutException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -326,22 +325,22 @@ public class BackupUploadOrchestrator {
                                     ? f.modifiedAt() : Instant.EPOCH).reversed())
                             .toList();
 
-                        List<RemoteBackupFile> toDelete;
-                        if (policy.mode() == RetentionPolicy.RetentionMode.COUNT) {
-                            int keepCount = Math.max(1, policy.maxCount());
-                            toDelete = matchedBackups.stream()
-                                .skip(keepCount)
+                        var toDelete = switch (policy.mode()) {
+                            case COUNT -> matchedBackups.stream()
+                                .skip(Math.max(1, policy.maxCount()))
                                 .filter(f -> !f.name().equals(justUploadedFilename))
                                 .toList();
-                        } else {
-                            Instant cutoff = Instant.now()
-                                .minus(Duration.ofDays(Math.max(1, policy.maxDays())));
-                            toDelete = matchedBackups.stream()
-                                .filter(f -> !f.name().equals(justUploadedFilename))
-                                .filter(f -> f.modifiedAt() != null
-                                    && f.modifiedAt().isBefore(cutoff))
-                                .toList();
-                        }
+                            case DAYS -> {
+                                var cutoff = Instant.now()
+                                    .minus(Duration.ofDays(Math.max(1, policy.maxDays())));
+                                yield matchedBackups.stream()
+                                    .filter(f -> !f.name().equals(justUploadedFilename))
+                                    .filter(f -> f.modifiedAt() != null
+                                        && f.modifiedAt().isBefore(cutoff))
+                                    .toList();
+                            }
+                            case NONE -> List.<RemoteBackupFile>of();
+                        };
 
                         if (toDelete.isEmpty()) {
                             return Mono.just(0);
@@ -396,26 +395,24 @@ public class BackupUploadOrchestrator {
     }
 
     private boolean isTransientRetryable(Throwable err) {
-        if (err instanceof StorageException se) {
-            return se.isRetryable();
-        }
-        if (err instanceof WebClientResponseException wcre) {
-            int code = wcre.getStatusCode().value();
-            return code == 429 || (code >= 500 && code < 600);
-        }
-        return err instanceof WebClientRequestException
-            || err instanceof IOException
-            || err instanceof TimeoutException
-            || err instanceof SocketTimeoutException;
+        return switch (err) {
+            case StorageException se -> se.isRetryable();
+            case WebClientResponseException wcre -> {
+                int code = wcre.getStatusCode().value();
+                yield code == 429 || (code >= 500 && code < 600);
+            }
+            case WebClientRequestException ignored -> true;
+            case IOException ignored -> true;
+            case TimeoutException ignored -> true;
+            default -> false;
+        };
     }
 
     private String extractErrorCode(Throwable err) {
-        if (err instanceof StorageException se && se.getErrorCode() != null) {
-            return se.getErrorCode();
-        }
-        if (err instanceof WebClientResponseException wcre) {
-            return "HTTP_" + wcre.getStatusCode().value();
-        }
-        return err.getClass().getSimpleName();
+        return switch (err) {
+            case StorageException se when se.getErrorCode() != null -> se.getErrorCode();
+            case WebClientResponseException wcre -> "HTTP_" + wcre.getStatusCode().value();
+            default -> err.getClass().getSimpleName();
+        };
     }
 }

@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.IntStream;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springdoc.core.fn.builders.apiresponse.Builder;
 import org.springdoc.webflux.core.fn.SpringdocRouteBuilder;
@@ -32,6 +33,7 @@ import run.halo.app.migration.Backup;
 
 @Slf4j
 @Component
+@RequiredArgsConstructor
 public class AutoBackupEndpoint implements CustomEndpoint {
 
     private static final String API_TAG = "AutoBackupV1alpha1Console";
@@ -44,22 +46,6 @@ public class AutoBackupEndpoint implements CustomEndpoint {
     private final BackupUploadOrchestrator orchestrator;
     private final AutoBackupTask autoBackupTask;
 
-    public AutoBackupEndpoint(
-        BaseConfigService baseConfigService,
-        BaiduNetdiskConfigService baiduConfigService,
-        BaiduOAuthService baiduOAuthService,
-        BaiduNetdiskStorageProvider baiduStorageProvider,
-        UploadLogService uploadLogService,
-        BackupUploadOrchestrator orchestrator,
-        AutoBackupTask autoBackupTask) {
-        this.baseConfigService = baseConfigService;
-        this.baiduConfigService = baiduConfigService;
-        this.baiduOAuthService = baiduOAuthService;
-        this.baiduStorageProvider = baiduStorageProvider;
-        this.uploadLogService = uploadLogService;
-        this.orchestrator = orchestrator;
-        this.autoBackupTask = autoBackupTask;
-    }
 
     public record AuthCodeRequest(String code) {
     }
@@ -287,10 +273,13 @@ public class AutoBackupEndpoint implements CustomEndpoint {
     }
 
     private Mono<ServerResponse> handleError(Throwable err) {
-        String code = err instanceof StorageException se ? se.getErrorCode() : "INTERNAL_ERROR";
-        String message = SecretMasker.sanitize(
+        var code = switch (err) {
+            case StorageException se when se.getErrorCode() != null -> se.getErrorCode();
+            default -> "INTERNAL_ERROR";
+        };
+        var message = SecretMasker.sanitize(
             err.getMessage() != null ? err.getMessage() : "请求处理失败");
-        HttpStatus status = err instanceof StorageException
+        var status = err instanceof StorageException
             ? HttpStatus.BAD_REQUEST : HttpStatus.INTERNAL_SERVER_ERROR;
         log.warn("Admin API error code={} status={} message={}", code, status.value(), message);
         return ServerResponse.status(status)

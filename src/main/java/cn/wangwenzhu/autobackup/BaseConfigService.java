@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.HashMap;
 import java.util.Map;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
@@ -18,6 +19,7 @@ import run.halo.app.extension.ReactiveExtensionClient;
  */
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class BaseConfigService {
 
     public static final String PLUGIN_CONFIGMAP_NAME = "halo-plugin-auto-backup-configmap";
@@ -27,9 +29,6 @@ public class BaseConfigService {
     private final ObjectMapper objectMapper = new ObjectMapper()
         .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
-    public BaseConfigService(ReactiveExtensionClient client) {
-        this.client = client;
-    }
 
     public static AutoBackupConfig defaultConfig() {
         AutoBackupConfig cfg = new AutoBackupConfig("DAY", 3, 5);

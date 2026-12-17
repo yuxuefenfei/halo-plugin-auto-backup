@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
@@ -22,6 +23,7 @@ import run.halo.app.extension.Secret;
  */
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class BaiduNetdiskConfigService {
 
     public static final String CONFIG_SECRET_NAME = "halo-plugin-auto-backup-baidu-config";
@@ -32,9 +34,6 @@ public class BaiduNetdiskConfigService {
     private final ObjectMapper objectMapper = new ObjectMapper()
         .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
-    public BaiduNetdiskConfigService(ReactiveExtensionClient client) {
-        this.client = client;
-    }
 
     public record MaskedBaiduConfig(
         boolean enabled,

@@ -10,6 +10,7 @@ import cn.wangwenzhu.autobackup.storage.StorageException;
 import cn.wangwenzhu.autobackup.storage.StorageUploadResult;
 import java.nio.file.Path;
 import java.util.List;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 
@@ -18,20 +19,13 @@ import reactor.core.publisher.Mono;
  * Strictly delegates protocol operations to BaiduNetdiskClient and BaiduOAuthService.
  */
 @Component
+@RequiredArgsConstructor
 public class BaiduNetdiskStorageProvider implements BackupStorageProvider {
 
     private final BaiduNetdiskClient netdiskClient;
     private final BaiduOAuthService oauthService;
     private final BaiduNetdiskConfigService configService;
 
-    public BaiduNetdiskStorageProvider(
-        BaiduNetdiskClient netdiskClient,
-        BaiduOAuthService oauthService,
-        BaiduNetdiskConfigService configService) {
-        this.netdiskClient = netdiskClient;
-        this.oauthService = oauthService;
-        this.configService = configService;
-    }
 
     @Override
     public StorageChannelType channelType() {
@@ -136,7 +130,7 @@ public class BaiduNetdiskStorageProvider implements BackupStorageProvider {
             .onErrorResume(err -> {
                 if (err instanceof StorageException se && se.isTokenExpired()) {
                     return oauthService.refreshAccessTokenLocked()
-                        .flatMap(state -> action.apply(state.getAccessToken()));
+                        .flatMap(state -> action.apply(state.accessToken()));
                 }
                 return Mono.error(err);
             });

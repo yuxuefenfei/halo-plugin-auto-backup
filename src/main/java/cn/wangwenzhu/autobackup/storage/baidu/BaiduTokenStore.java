@@ -4,6 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 import run.halo.app.extension.Metadata;
@@ -14,6 +15,7 @@ import run.halo.app.extension.Secret;
  * Persists Baidu Netdisk OAuth tokens in a dedicated Halo Secret isolated from user ConfigMap.
  */
 @Component
+@RequiredArgsConstructor
 public class BaiduTokenStore {
 
     public static final String SECRET_NAME = "halo-plugin-auto-backup-baidu-token";
@@ -26,9 +28,6 @@ public class BaiduTokenStore {
 
     private final ReactiveExtensionClient client;
 
-    public BaiduTokenStore(ReactiveExtensionClient client) {
-        this.client = client;
-    }
 
     public Mono<BaiduTokenState> load() {
         return client.fetch(Secret.class, SECRET_NAME)
@@ -54,20 +53,20 @@ public class BaiduTokenStore {
 
     private void populateSecret(Secret secret, BaiduTokenState state) {
         Map<String, String> stringData = new HashMap<>();
-        if (state.getAccessToken() != null) {
-            stringData.put(KEY_ACCESS_TOKEN, state.getAccessToken());
+        if (state.accessToken() != null) {
+            stringData.put(KEY_ACCESS_TOKEN, state.accessToken());
         }
-        if (state.getRefreshToken() != null) {
-            stringData.put(KEY_REFRESH_TOKEN, state.getRefreshToken());
+        if (state.refreshToken() != null) {
+            stringData.put(KEY_REFRESH_TOKEN, state.refreshToken());
         }
-        if (state.getExpiresAt() != null) {
-            stringData.put(KEY_EXPIRES_AT, state.getExpiresAt().toString());
+        if (state.expiresAt() != null) {
+            stringData.put(KEY_EXPIRES_AT, state.expiresAt().toString());
         }
-        if (state.getUpdatedAt() != null) {
-            stringData.put(KEY_UPDATED_AT, state.getUpdatedAt().toString());
+        if (state.updatedAt() != null) {
+            stringData.put(KEY_UPDATED_AT, state.updatedAt().toString());
         }
-        if (state.getScope() != null) {
-            stringData.put(KEY_SCOPE, state.getScope());
+        if (state.scope() != null) {
+            stringData.put(KEY_SCOPE, state.scope());
         }
         secret.setStringData(stringData);
         secret.setData(null);

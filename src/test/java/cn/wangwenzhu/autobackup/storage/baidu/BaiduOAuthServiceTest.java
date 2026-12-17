@@ -87,14 +87,14 @@ class BaiduOAuthServiceTest {
 
         List<String> tokens = Flux.range(0, 5)
             .flatMap(i -> oauthService.refreshAccessTokenLocked()
-                .map(BaiduTokenState::getAccessToken)
+                .map(BaiduTokenState::accessToken)
                 .subscribeOn(Schedulers.parallel()))
             .collectList()
             .block();
 
         assertThat(tokens).hasSize(5).containsOnly("new-access-999");
         assertThat(mockServer.getRequestCount()).isEqualTo(1);
-        assertThat(storedState.get().getRefreshToken()).isEqualTo("new-refresh-999");
+        assertThat(storedState.get().refreshToken()).isEqualTo("new-refresh-999");
     }
 
     @Test

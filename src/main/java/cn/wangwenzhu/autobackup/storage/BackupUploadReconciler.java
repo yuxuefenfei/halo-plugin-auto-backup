@@ -2,6 +2,7 @@ package cn.wangwenzhu.autobackup.storage;
 
 import java.util.HashMap;
 import java.util.Map;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import reactor.core.scheduler.Schedulers;
@@ -17,6 +18,7 @@ import run.halo.app.migration.Backup;
  */
 @Slf4j
 @Component
+@RequiredArgsConstructor
 public class BackupUploadReconciler implements Reconciler<Reconciler.Request> {
 
     public static final String MANAGED_ANNOTATION = "autobackup.wangwenzhu.cn/managed";
@@ -26,11 +28,6 @@ public class BackupUploadReconciler implements Reconciler<Reconciler.Request> {
     private final ExtensionClient client;
     private final BackupUploadOrchestrator orchestrator;
 
-    public BackupUploadReconciler(ExtensionClient client,
-        BackupUploadOrchestrator orchestrator) {
-        this.client = client;
-        this.orchestrator = orchestrator;
-    }
 
     @Override
     public Result reconcile(Request request) {

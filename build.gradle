@@ -51,11 +51,12 @@ tasks.register('installDepsForUI', PnpmTask) {
     args = ['install']
 }
 
-build {
-    // build frontend before build
-    tasks.named('compileJava').configure {
-        dependsOn('buildFrontend')
-    }
+tasks.named('processResources').configure {
+    dependsOn('buildFrontend')
+}
+
+tasks.named('compileJava').configure {
+    dependsOn('buildFrontend')
 }
 
 halo {

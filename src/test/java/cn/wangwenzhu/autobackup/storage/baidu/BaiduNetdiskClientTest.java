@@ -70,8 +70,8 @@ class BaiduNetdiskClientTest {
         long totalSize = (long) slice1Len + slice2Len + slice3Len;
         String remotePath = "/apps/halo-auto-backup/halo-backups/halo-backup-2026-12-16.zip";
 
-        // 1. precreate response
-        mockServer.enqueue(jsonResponse("{\"errno\":0,\"return_type\":1,\"uploadid\":\"up-999\"}"));
+        // 1. precreate response (include '+' and '=' in uploadid to verify query encoding)
+        mockServer.enqueue(jsonResponse("{\"errno\":0,\"return_type\":1,\"uploadid\":\"P1-abc+def==\"}"));
         // 2. superfile2 responses for 3 slices
         mockServer.enqueue(jsonResponse("{\"md5\":\"" + md5Part0 + "\"}"));
         mockServer.enqueue(jsonResponse("{\"md5\":\"" + md5Part1 + "\"}"));
@@ -95,20 +95,72 @@ class BaiduNetdiskClientTest {
         assertThat(precreateBody).contains(md5Part0).contains(md5Part1).contains(md5Part2);
 
         RecordedRequest sliceReq0 = mockServer.takeRequest();
-        assertThat(sliceReq0.getPath()).contains("superfile2").contains("partseq=0")
-            .contains("uploadid=up-999");
+        assertThat(sliceReq0.getPath())
+            .contains("superfile2")
+            .contains("partseq=0")
+            .contains("uploadid=P1-abc%2Bdef%3D%3D")
+            .contains("path=%2Fapps%2Fhalo-auto-backup%2Fhalo-backups%2Fhalo-backup-2026-12-16.zip");
+        // Verify fixed-length multipart payload (Baidu PCS rejects Transfer-Encoding: chunked with HTTP 403 / 31211)
+        assertThat(sliceReq0.getHeader("Transfer-Encoding")).isNull();
+        assertThat(sliceReq0.getHeader("Content-Length")).isNotNull();
+        assertThat(Long.parseLong(sliceReq0.getHeader("Content-Length"))).isGreaterThan(slice1Len);
+        assertThat(sliceReq0.getHeader("Content-Type")).startsWith("multipart/form-data;").contains("boundary=");
 
         RecordedRequest sliceReq1 = mockServer.takeRequest();
         assertThat(sliceReq1.getPath()).contains("superfile2").contains("partseq=1");
+        assertThat(sliceReq1.getHeader("Transfer-Encoding")).isNull();
 
         RecordedRequest sliceReq2 = mockServer.takeRequest();
         assertThat(sliceReq2.getPath()).contains("superfile2").contains("partseq=2");
+        assertThat(sliceReq2.getHeader("Transfer-Encoding")).isNull();
 
         RecordedRequest createReq = mockServer.takeRequest();
         assertThat(createReq.getPath()).contains("method=create");
         String createBody = createReq.getBody().readUtf8();
-        assertThat(createBody).contains("uploadid=up-999")
+        assertThat(createBody).contains("uploadid=P1-abc%2Bdef%3D%3D")
             .contains(md5Part0).contains(md5Part1).contains(md5Part2);
+    }
+
+    @Test
+    void uploadFileChunked_http403WithBaiduErrorJsonPreservesErrorCodeAndMessage() throws Exception {
+        Path file = tempDir.resolve("halo-backup-403.zip");
+        Files.write(file, "hello-backup-content".getBytes());
+
+        mockServer.enqueue(jsonResponse("{\"errno\":0,\"return_type\":1,\"uploadid\":\"up-403\"}"));
+        mockServer.enqueue(new MockResponse()
+            .setResponseCode(403)
+            .addHeader("Content-Type", "text/json")
+            .setBody("{\"error_code\":31211,\"error_msg\":\"superfile2 upload request, transfer-encoding can't be chunked!\"}"));
+
+        StepVerifier.create(client.uploadFileChunked("tok-123", file, "/apps/demo/a.zip"))
+            .expectErrorSatisfies(err -> {
+                assertThat(err).isInstanceOf(StorageException.class);
+                StorageException se = (StorageException) err;
+                assertThat(se.getErrorCode()).isEqualTo("BAIDU_31211");
+                assertThat(se.getMessage()).contains("31211").contains("transfer-encoding");
+            })
+            .verify();
+    }
+
+    @Test
+    void uploadFileChunked_http401WithTokenExpiredJsonMapsToTokenExpired() throws Exception {
+        Path file = tempDir.resolve("halo-backup-401.zip");
+        Files.write(file, "hello-backup-content".getBytes());
+
+        mockServer.enqueue(jsonResponse("{\"errno\":0,\"return_type\":1,\"uploadid\":\"up-401\"}"));
+        mockServer.enqueue(new MockResponse()
+            .setResponseCode(401)
+            .addHeader("Content-Type", "application/json")
+            .setBody("{\"error_code\":111,\"error_msg\":\"Access token expired\"}"));
+
+        StepVerifier.create(client.uploadFileChunked("tok-123", file, "/apps/demo/a.zip"))
+            .expectErrorSatisfies(err -> {
+                assertThat(err).isInstanceOf(StorageException.class);
+                StorageException se = (StorageException) err;
+                assertThat(se.isTokenExpired()).isTrue();
+                assertThat(se.getErrorCode()).isEqualTo("BAIDU_111");
+            })
+            .verify();
     }
 
     @Test

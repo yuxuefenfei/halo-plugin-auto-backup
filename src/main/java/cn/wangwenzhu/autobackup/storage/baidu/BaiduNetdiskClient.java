@@ -6,11 +6,13 @@ import cn.wangwenzhu.autobackup.storage.StorageException;
 import cn.wangwenzhu.autobackup.storage.StorageUploadResult;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -20,12 +22,12 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.MultipartBodyBuilder;
 import org.springframework.stereotype.Component;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
@@ -49,6 +51,7 @@ public class BaiduNetdiskClient {
     public static final String DEFAULT_PCS_BASE_URL = "https://d.pcs.baidu.com";
     public static final int CHUNK_SIZE_BYTES = 4 * 1024 * 1024; // 4 MiB
 
+    private static final int MAX_ERROR_BODY_CHARS = 300;
     private static final Set<Integer> TOKEN_EXPIRED_CODES = Set.of(-6, 110, 111, 31023, 42000);
     private static final Set<Integer> RETRYABLE_CODES =
         Set.of(-1, 31034, 31061, 31360, 500, 502, 503, 504);
@@ -96,16 +99,12 @@ public class BaiduNetdiskClient {
     public Mono<UserInfo> getUserInfo(String accessToken) {
         URI uri = UriComponentsBuilder.fromUriString(panBaseUrl + "/rest/2.0/xpan/nas")
             .queryParam("method", "uinfo")
-            .queryParam("access_token", accessToken)
-            .build()
+            .queryParam("access_token", "{access_token}")
             .encode()
+            .buildAndExpand(Map.of("access_token", accessToken))
             .toUri();
 
-        return webClient.get()
-            .uri(uri)
-            .retrieve()
-            .bodyToMono(String.class)
-            .map(body -> parseJson(body, "uinfo"))
+        return exchangeJson(webClient.get().uri(uri), "uinfo")
             .map(node -> {
                 checkBaiduErrno(node, "uinfo");
                 return new UserInfo(
@@ -148,20 +147,19 @@ public class BaiduNetdiskClient {
     public Mono<List<RemoteBackupFile>> listFiles(String accessToken, String remoteDir) {
         URI uri = UriComponentsBuilder.fromUriString(panBaseUrl + "/rest/2.0/xpan/file")
             .queryParam("method", "list")
-            .queryParam("access_token", accessToken)
-            .queryParam("dir", remoteDir)
+            .queryParam("access_token", "{access_token}")
+            .queryParam("dir", "{dir}")
             .queryParam("order", "time")
             .queryParam("desc", 1)
             .queryParam("limit", 1000)
-            .build()
             .encode()
+            .buildAndExpand(Map.of(
+                "access_token", accessToken,
+                "dir", remoteDir
+            ))
             .toUri();
 
-        return webClient.get()
-            .uri(uri)
-            .retrieve()
-            .bodyToMono(String.class)
-            .map(body -> parseJson(body, "list"))
+        return exchangeJson(webClient.get().uri(uri), "list", true)
             .map(node -> {
                 int errno = node.path("errno").asInt(0);
                 if (errno == -9) {
@@ -195,10 +193,10 @@ public class BaiduNetdiskClient {
     public Mono<Void> deleteFile(String accessToken, String remotePath) {
         URI uri = UriComponentsBuilder.fromUriString(panBaseUrl + "/rest/2.0/xpan/file")
             .queryParam("method", "filemanager")
-            .queryParam("access_token", accessToken)
+            .queryParam("access_token", "{access_token}")
             .queryParam("opera", "delete")
-            .build()
             .encode()
+            .buildAndExpand(Map.of("access_token", accessToken))
             .toUri();
 
         String filelistJson = toJsonArray(List.of(remotePath));
@@ -206,13 +204,13 @@ public class BaiduNetdiskClient {
         form.add("async", "0");
         form.add("filelist", filelistJson);
 
-        return webClient.post()
-            .uri(uri)
-            .contentType(MediaType.APPLICATION_FORM_URLENCODED)
-            .body(BodyInserters.fromFormData(form))
-            .retrieve()
-            .bodyToMono(String.class)
-            .map(body -> parseJson(body, "filemanager:delete"))
+        return exchangeJson(
+            webClient.post()
+                .uri(uri)
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .body(BodyInserters.fromFormData(form)),
+            "filemanager:delete"
+        )
             .doOnNext(node -> checkBaiduErrno(node, "filemanager:delete"))
             .then();
     }
@@ -257,9 +255,9 @@ public class BaiduNetdiskClient {
         List<String> blockMd5s) {
         URI uri = UriComponentsBuilder.fromUriString(panBaseUrl + "/rest/2.0/xpan/file")
             .queryParam("method", "precreate")
-            .queryParam("access_token", accessToken)
-            .build()
+            .queryParam("access_token", "{access_token}")
             .encode()
+            .buildAndExpand(Map.of("access_token", accessToken))
             .toUri();
 
         MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
@@ -270,13 +268,13 @@ public class BaiduNetdiskClient {
         form.add("rtype", "3");
         form.add("block_list", toJsonArray(blockMd5s));
 
-        return webClient.post()
-            .uri(uri)
-            .contentType(MediaType.APPLICATION_FORM_URLENCODED)
-            .body(BodyInserters.fromFormData(form))
-            .retrieve()
-            .bodyToMono(String.class)
-            .map(body -> parseJson(body, "precreate"))
+        return exchangeJson(
+            webClient.post()
+                .uri(uri)
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .body(BodyInserters.fromFormData(form)),
+            "precreate"
+        )
             .map(node -> {
                 checkBaiduErrno(node, "precreate");
                 int returnType = node.path("return_type").asInt(1);
@@ -306,34 +304,42 @@ public class BaiduNetdiskClient {
         return Mono.fromCallable(() -> readSliceBytes(localFile, partSeq, fileSize))
             .subscribeOn(Schedulers.boundedElastic())
             .flatMap(sliceBytes -> {
+                // 使用模板变量编码，确保 path 中的 '/' 以及 uploadid 中可能出现的 '+'/'=' 被正确百分号编码
                 URI uri = UriComponentsBuilder.fromUriString(pcsBaseUrl + "/rest/2.0/pcs/superfile2")
                     .queryParam("method", "upload")
-                    .queryParam("access_token", accessToken)
+                    .queryParam("access_token", "{access_token}")
                     .queryParam("type", "tmpfile")
-                    .queryParam("path", remotePath)
-                    .queryParam("uploadid", uploadId)
+                    .queryParam("path", "{path}")
+                    .queryParam("uploadid", "{uploadid}")
                     .queryParam("partseq", partSeq)
-                    .build()
                     .encode()
+                    .buildAndExpand(Map.of(
+                        "access_token", accessToken,
+                        "path", remotePath,
+                        "uploadid", uploadId
+                    ))
                     .toUri();
 
-                MultipartBodyBuilder builder = new MultipartBodyBuilder();
-                builder.part("file", new ByteArrayResource(sliceBytes) {
-                    @Override
-                    public String getFilename() {
-                        return filename + ".part" + partSeq;
-                    }
-                }).contentType(MediaType.APPLICATION_OCTET_STREAM);
+                // 百度 PCS superfile2 网关严格禁止 Transfer-Encoding: chunked（会返回 HTTP 403 / 31211），
+                // 而 WebClient 的 BodyInserters.fromMultipartData 会走流式分块传输且不计算 Content-Length。
+                // 单片固定 <= 4MiB，直接拼装定长 multipart byte[] 并显式携带 Content-Length 即可彻底规避。
+                String boundary = "----HaloAutoBackup" + UUID.randomUUID().toString().replace("-", "");
+                byte[] multipartPayload = buildMultipartFilePayload(
+                    boundary, filename + ".part" + partSeq, sliceBytes);
+                MediaType multipartType = MediaType.parseMediaType(
+                    "multipart/form-data; boundary=" + boundary);
 
-                return webClient.post()
-                    .uri(uri)
-                    .contentType(MediaType.MULTIPART_FORM_DATA)
-                    .body(BodyInserters.fromMultipartData(builder.build()))
-                    .retrieve()
-                    .bodyToMono(String.class)
-                    .map(body -> parseJson(body, "superfile2:part" + partSeq))
+                String apiName = "superfile2:part" + partSeq;
+                return exchangeJson(
+                    webClient.post()
+                        .uri(uri)
+                        .contentType(multipartType)
+                        .contentLength(multipartPayload.length)
+                        .bodyValue(multipartPayload),
+                    apiName
+                )
                     .doOnNext(node -> {
-                        checkBaiduErrno(node, "superfile2:part" + partSeq);
+                        checkBaiduErrno(node, apiName);
                         String returnedMd5 = node.path("md5").asText("");
                         if (!returnedMd5.isBlank()
                             && !returnedMd5.equalsIgnoreCase(expectedMd5)) {
@@ -344,6 +350,24 @@ public class BaiduNetdiskClient {
                     })
                     .then();
             });
+    }
+
+    private static byte[] buildMultipartFilePayload(String boundary, String partFilename,
+        byte[] fileBytes) {
+        String safeFilename = partFilename.replaceAll("[\\r\\n\"]", "_");
+        String header = "--" + boundary + "\r\n"
+            + "Content-Disposition: form-data; name=\"file\"; filename=\"" + safeFilename + "\"\r\n"
+            + "Content-Type: application/octet-stream\r\n\r\n";
+        String footer = "\r\n--" + boundary + "--\r\n";
+
+        byte[] headerBytes = header.getBytes(StandardCharsets.UTF_8);
+        byte[] footerBytes = footer.getBytes(StandardCharsets.UTF_8);
+        ByteArrayOutputStream out = new ByteArrayOutputStream(
+            headerBytes.length + fileBytes.length + footerBytes.length);
+        out.writeBytes(headerBytes);
+        out.writeBytes(fileBytes);
+        out.writeBytes(footerBytes);
+        return out.toByteArray();
     }
 
     private byte[] readSliceBytes(Path localFile, int partSeq, long fileSize) throws IOException {
@@ -368,9 +392,9 @@ public class BaiduNetdiskClient {
         long fileSize, String uploadId, List<String> blockMd5s) {
         URI uri = UriComponentsBuilder.fromUriString(panBaseUrl + "/rest/2.0/xpan/file")
             .queryParam("method", "create")
-            .queryParam("access_token", accessToken)
-            .build()
+            .queryParam("access_token", "{access_token}")
             .encode()
+            .buildAndExpand(Map.of("access_token", accessToken))
             .toUri();
 
         MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
@@ -381,19 +405,86 @@ public class BaiduNetdiskClient {
         form.add("uploadid", uploadId);
         form.add("block_list", toJsonArray(blockMd5s));
 
-        return webClient.post()
-            .uri(uri)
-            .contentType(MediaType.APPLICATION_FORM_URLENCODED)
-            .body(BodyInserters.fromFormData(form))
-            .retrieve()
-            .bodyToMono(String.class)
-            .map(body -> parseJson(body, "create"))
+        return exchangeJson(
+            webClient.post()
+                .uri(uri)
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .body(BodyInserters.fromFormData(form)),
+            "create"
+        )
             .map(node -> {
                 checkBaiduErrno(node, "create");
                 String finalPath = node.path("path").asText(remotePath);
                 long finalSize = node.path("size").asLong(fileSize);
                 return new StorageUploadResult(finalPath, finalSize);
             });
+    }
+
+    private Mono<JsonNode> exchangeJson(WebClient.RequestHeadersSpec<?> request, String apiName) {
+        return exchangeJson(request, apiName, false);
+    }
+
+    /**
+     * 统一读取百度接口响应体，避免非 2xx HTTP 状态码直接被 WebClient 吞掉 JSON 中的 error_code/error_msg，
+     * 从而保留完整排障信息并正确识别 401/403 响应体里的 Token 过期错误码。
+     */
+    private Mono<JsonNode> exchangeJson(WebClient.RequestHeadersSpec<?> request, String apiName,
+        boolean allowNonZeroJsonOn2xx) {
+        return request.exchangeToMono(response -> {
+            int statusCode = response.statusCode().value();
+            return response.bodyToMono(String.class)
+                .defaultIfEmpty("")
+                .map(body -> {
+                    if (statusCode >= 400) {
+                        JsonNode errorNode = tryParseJson(body);
+                        if (errorNode != null && hasNonZeroBaiduCode(errorNode)) {
+                            checkBaiduErrno(errorNode, apiName);
+                        }
+                        String sanitizedBody = truncateAndSanitize(body);
+                        String message = sanitizedBody.isBlank()
+                            ? String.format("百度网盘 %s 返回 HTTP %d", apiName, statusCode)
+                            : String.format("百度网盘 %s 返回 HTTP %d: %s",
+                                apiName, statusCode, sanitizedBody);
+                        String code = "HTTP_" + statusCode;
+                        if (statusCode == 429 || statusCode >= 500) {
+                            throw StorageException.retryable(code, message, null);
+                        }
+                        throw StorageException.nonRetryable(code, message);
+                    }
+                    JsonNode node = parseJson(body, apiName);
+                    if (!allowNonZeroJsonOn2xx) {
+                        checkBaiduErrno(node, apiName);
+                    }
+                    return node;
+                });
+        });
+    }
+
+    private JsonNode tryParseJson(String body) {
+        if (body == null || body.isBlank()) {
+            return null;
+        }
+        try {
+            return objectMapper.readTree(body);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static boolean hasNonZeroBaiduCode(JsonNode node) {
+        return (node.has("errno") && node.path("errno").asInt(0) != 0)
+            || (node.has("error_code") && node.path("error_code").asInt(0) != 0);
+    }
+
+    private static String truncateAndSanitize(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String sanitized = SecretMasker.sanitize(raw.trim());
+        if (sanitized.length() <= MAX_ERROR_BODY_CHARS) {
+            return sanitized;
+        }
+        return sanitized.substring(0, MAX_ERROR_BODY_CHARS) + "...";
     }
 
     private JsonNode parseJson(String body, String apiName) {

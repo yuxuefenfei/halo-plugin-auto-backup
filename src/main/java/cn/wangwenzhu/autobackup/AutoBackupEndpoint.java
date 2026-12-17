@@ -36,6 +36,7 @@ public class AutoBackupEndpoint implements CustomEndpoint {
 
     private static final String API_TAG = "AutoBackupV1alpha1Console";
 
+    private final BaseConfigService baseConfigService;
     private final BaiduNetdiskConfigService baiduConfigService;
     private final BaiduOAuthService baiduOAuthService;
     private final BaiduNetdiskStorageProvider baiduStorageProvider;
@@ -44,12 +45,14 @@ public class AutoBackupEndpoint implements CustomEndpoint {
     private final AutoBackupTask autoBackupTask;
 
     public AutoBackupEndpoint(
+        BaseConfigService baseConfigService,
         BaiduNetdiskConfigService baiduConfigService,
         BaiduOAuthService baiduOAuthService,
         BaiduNetdiskStorageProvider baiduStorageProvider,
         UploadLogService uploadLogService,
         BackupUploadOrchestrator orchestrator,
         AutoBackupTask autoBackupTask) {
+        this.baseConfigService = baseConfigService;
         this.baiduConfigService = baiduConfigService;
         this.baiduOAuthService = baiduOAuthService;
         this.baiduStorageProvider = baiduStorageProvider;
@@ -91,6 +94,16 @@ public class AutoBackupEndpoint implements CustomEndpoint {
                     .tag(API_TAG)
                     .response(Builder.responseBuilder()
                         .implementation(ListResult.generateGenericClass(IntervalVo.class))))
+            .GET("/base-config", this::getBaseConfig,
+                builder -> builder.operationId("getBaseAutoBackupConfig")
+                    .description("Get base auto-backup settings")
+                    .tag(API_TAG)
+                    .response(Builder.responseBuilder().implementation(AutoBackupConfig.class)))
+            .PUT("/base-config", this::updateBaseConfig,
+                builder -> builder.operationId("updateBaseAutoBackupConfig")
+                    .description("Update base auto-backup settings and reschedule task")
+                    .tag(API_TAG)
+                    .response(Builder.responseBuilder().implementation(AutoBackupConfig.class)))
             .GET("/baidu-netdisk/config", this::getBaiduConfig,
                 builder -> builder.operationId("getBaiduNetdiskConfig")
                     .description("Get masked Baidu Netdisk configuration")
@@ -151,6 +164,23 @@ public class AutoBackupEndpoint implements CustomEndpoint {
             .toList();
         return ServerResponse.ok()
             .bodyValue(new ListResult<>(1, list.size(), list.size(), list));
+    }
+
+    private Mono<ServerResponse> getBaseConfig(ServerRequest request) {
+        return baseConfigService.getConfig()
+            .flatMap(cfg -> ServerResponse.ok().bodyValue(cfg))
+            .onErrorResume(this::handleError);
+    }
+
+    private Mono<ServerResponse> updateBaseConfig(ServerRequest request) {
+        return request.bodyToMono(AutoBackupConfig.class)
+            .flatMap(baseConfigService::updateConfig)
+            .doOnNext(updated -> {
+                log.info("Base auto-backup config updated, rescheduling task");
+                autoBackupTask.rescheduleTask(false);
+            })
+            .flatMap(cfg -> ServerResponse.ok().bodyValue(cfg))
+            .onErrorResume(this::handleError);
     }
 
     private Mono<ServerResponse> getBaiduConfig(ServerRequest request) {

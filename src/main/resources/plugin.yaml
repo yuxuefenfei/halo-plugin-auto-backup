@@ -11,7 +11,6 @@ spec:
     website: https://wangwenzhu.cn
   logo: logo.svg
   configMapName: halo-plugin-auto-backup-configmap
-  settingName: halo-plugin-auto-backup-settings
   homepage: https://github.com/yuxuefenfei/halo-plugin-auto-backup#readme
   repo: https://github.com/yuxuefenfei/halo-plugin-auto-backup
   issues: https://github.com/yuxuefenfei/halo-plugin-auto-backup/issues

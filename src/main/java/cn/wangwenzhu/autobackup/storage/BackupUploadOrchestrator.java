@@ -1,6 +1,7 @@
 package cn.wangwenzhu.autobackup.storage;
 
 import cn.wangwenzhu.autobackup.AutoBackupConfig;
+import cn.wangwenzhu.autobackup.BaseConfigService;
 import cn.wangwenzhu.autobackup.log.BackupUploadLog;
 import cn.wangwenzhu.autobackup.log.UploadLogService;
 import cn.wangwenzhu.autobackup.log.UploadStatus;
@@ -15,6 +16,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,7 +28,6 @@ import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 import run.halo.app.infra.BackupRootGetter;
 import run.halo.app.migration.Backup;
-import run.halo.app.plugin.ReactiveSettingFetcher;
 
 /**
  * Unified cloud backup upload orchestrator.
@@ -47,7 +48,7 @@ public class BackupUploadOrchestrator {
     private final List<BackupStorageProvider> providers;
     private final UploadLogService uploadLogService;
     private final BackupRootGetter backupRootGetter;
-    private final ReactiveSettingFetcher settingFetcher;
+    private final Supplier<Mono<Integer>> maxLogCountSupplier;
     private final int maxRetries;
     private final Duration initialBackoff;
     private final int maxTokenRefreshRetries;
@@ -57,8 +58,9 @@ public class BackupUploadOrchestrator {
         List<BackupStorageProvider> providers,
         UploadLogService uploadLogService,
         BackupRootGetter backupRootGetter,
-        ReactiveSettingFetcher settingFetcher) {
-        this(providers, uploadLogService, backupRootGetter, settingFetcher,
+        BaseConfigService baseConfigService) {
+        this(providers, uploadLogService, backupRootGetter,
+            () -> baseConfigService.getConfig().map(AutoBackupConfig::getMaxUploadLogCount),
             DEFAULT_MAX_RETRIES, DEFAULT_INITIAL_BACKOFF, DEFAULT_MAX_TOKEN_REFRESH_RETRIES);
     }
 
@@ -66,14 +68,14 @@ public class BackupUploadOrchestrator {
         List<BackupStorageProvider> providers,
         UploadLogService uploadLogService,
         BackupRootGetter backupRootGetter,
-        ReactiveSettingFetcher settingFetcher,
+        Supplier<Mono<Integer>> maxLogCountSupplier,
         int maxRetries,
         Duration initialBackoff,
         int maxTokenRefreshRetries) {
         this.providers = providers != null ? providers : List.of();
         this.uploadLogService = uploadLogService;
         this.backupRootGetter = backupRootGetter;
-        this.settingFetcher = settingFetcher;
+        this.maxLogCountSupplier = maxLogCountSupplier;
         this.maxRetries = Math.max(0, maxRetries);
         this.initialBackoff = initialBackoff != null ? initialBackoff : DEFAULT_INITIAL_BACKOFF;
         this.maxTokenRefreshRetries = Math.max(0, maxTokenRefreshRetries);
@@ -386,8 +388,7 @@ public class BackupUploadOrchestrator {
     }
 
     private Mono<Integer> trimLogsFromSettings() {
-        return settingFetcher.fetch("base", AutoBackupConfig.class)
-            .map(AutoBackupConfig::getMaxUploadLogCount)
+        return maxLogCountSupplier.get()
             .defaultIfEmpty(UploadLogService.DEFAULT_MAX_LOG_COUNT)
             .onErrorReturn(UploadLogService.DEFAULT_MAX_LOG_COUNT)
             .flatMap(uploadLogService::trimLogsIfNeeded)

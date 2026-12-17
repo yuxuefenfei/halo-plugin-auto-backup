@@ -9,7 +9,6 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.time.DateUtils;
@@ -23,7 +22,6 @@ import run.halo.app.extension.ListOptions;
 import run.halo.app.extension.Metadata;
 import run.halo.app.extension.index.query.Queries;
 import run.halo.app.migration.Backup;
-import run.halo.app.plugin.SettingFetcher;
 
 @Slf4j
 @Component
@@ -35,14 +33,14 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
     );
 
     private final ExtensionClient client;
-    private final SettingFetcher settingFetcher;
+    private final BaseConfigService baseConfigService;
     private final UploadLogService uploadLogService;
 
-    public AutoBackupTask(ExtensionClient client, SettingFetcher settingFetcher,
+    public AutoBackupTask(ExtensionClient client, BaseConfigService baseConfigService,
         UploadLogService uploadLogService) {
         super(true);
         this.client = client;
-        this.settingFetcher = settingFetcher;
+        this.baseConfigService = baseConfigService;
         this.uploadLogService = uploadLogService;
     }
 
@@ -84,11 +82,8 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
      * currently in PENDING/UPLOADING cloud upload state (and never deleting the newly created one).
      */
     void cleanupOldLocalBackupsSafely(String newlyCreatedBackupName) {
-        Optional<AutoBackupConfig> config = settingFetcher.fetch("base", AutoBackupConfig.class);
-        if (config.isEmpty()) {
-            return;
-        }
-        int maxBackupCount = Math.max(1, config.get().getMaxBackupCount());
+        AutoBackupConfig config = loadBaseConfigBlocking();
+        int maxBackupCount = Math.max(1, config.getMaxBackupCount());
         Set<String> activeUploadBackupNames = fetchActiveUploadBackupNames();
 
         List<Backup> backups = client.listAll(
@@ -112,6 +107,16 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
             .forEach(client::delete);
     }
 
+    private AutoBackupConfig loadBaseConfigBlocking() {
+        try {
+            AutoBackupConfig cfg = baseConfigService.getConfig().block(Duration.ofSeconds(5));
+            return cfg != null ? cfg : BaseConfigService.defaultConfig();
+        } catch (Exception e) {
+            log.warn("Failed to load base config, using defaults: {}", e.getMessage());
+            return BaseConfigService.defaultConfig();
+        }
+    }
+
     private Set<String> fetchActiveUploadBackupNames() {
         try {
             Set<String> names = uploadLogService.findActiveBackupNames()
@@ -127,17 +132,12 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
     @Override
     public Task configureTask() {
         return new TriggerTask(this::autoBackup, triggerContext -> {
-            Optional<AutoBackupConfig> config =
-                settingFetcher.fetch("base", AutoBackupConfig.class);
-
-            if (config.isPresent()) {
-                String timeUnit = config.get().getTimeUnit();
-                int interval = config.get().getInterval();
-                ChronoUnit unit = TIME_UNIT_MAPPING.get(timeUnit);
-                if (unit != null && interval > 0) {
-                    PeriodicTrigger trigger = new PeriodicTrigger(Duration.of(interval, unit));
-                    return trigger.nextExecution(triggerContext);
-                }
+            AutoBackupConfig config = loadBaseConfigBlocking();
+            ChronoUnit unit = TIME_UNIT_MAPPING.get(config.getTimeUnit());
+            if (unit != null && config.getInterval() > 0) {
+                PeriodicTrigger trigger = new PeriodicTrigger(
+                    Duration.of(config.getInterval(), unit));
+                return trigger.nextExecution(triggerContext);
             }
             return null;
         });

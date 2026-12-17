@@ -11,7 +11,6 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import cn.wangwenzhu.autobackup.AutoBackupConfig;
 import cn.wangwenzhu.autobackup.log.BackupUploadLog;
 import cn.wangwenzhu.autobackup.log.UploadLogService;
 import cn.wangwenzhu.autobackup.log.UploadStatus;
@@ -25,6 +24,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -33,7 +33,6 @@ import reactor.test.StepVerifier;
 import run.halo.app.extension.Metadata;
 import run.halo.app.infra.BackupRootGetter;
 import run.halo.app.migration.Backup;
-import run.halo.app.plugin.ReactiveSettingFetcher;
 
 class BackupUploadOrchestratorTest {
 
@@ -42,7 +41,7 @@ class BackupUploadOrchestratorTest {
 
     private UploadLogService uploadLogService;
     private BackupRootGetter backupRootGetter;
-    private ReactiveSettingFetcher settingFetcher;
+    private Supplier<Mono<Integer>> maxLogCountSupplier;
     private Map<String, BackupUploadLog> logStore;
 
     @BeforeEach
@@ -50,10 +49,8 @@ class BackupUploadOrchestratorTest {
         logStore = new ConcurrentHashMap<>();
         uploadLogService = mock(UploadLogService.class);
         backupRootGetter = () -> backupRoot;
-        settingFetcher = mock(ReactiveSettingFetcher.class);
+        maxLogCountSupplier = () -> Mono.just(200);
 
-        when(settingFetcher.fetch("base", AutoBackupConfig.class))
-            .thenReturn(Mono.just(new AutoBackupConfig("DAY", 1, 5)));
         when(uploadLogService.trimLogsIfNeeded(anyInt())).thenReturn(Mono.just(0));
 
         when(uploadLogService.createLog(anyString(), anyString(), anyString(), anyLong(), any()))
@@ -103,7 +100,7 @@ class BackupUploadOrchestratorTest {
                 "BAIDU_31034", "rate limit hit access_token=secret123", null)));
 
         BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
-            List.of(failingProvider), uploadLogService, backupRootGetter, settingFetcher,
+            List.of(failingProvider), uploadLogService, backupRootGetter, maxLogCountSupplier,
             3, Duration.ofMillis(5), 1);
 
         List<BackupUploadLog> results = orchestrator.uploadBackup(
@@ -140,7 +137,7 @@ class BackupUploadOrchestratorTest {
         });
 
         BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
-            List.of(provider), uploadLogService, backupRootGetter, settingFetcher,
+            List.of(provider), uploadLogService, backupRootGetter, maxLogCountSupplier,
             3, Duration.ofMillis(5), 1);
 
         List<BackupUploadLog> results = orchestrator.uploadBackup(
@@ -180,7 +177,7 @@ class BackupUploadOrchestratorTest {
         when(provider.deleteRemoteFile(anyString())).thenReturn(Mono.empty());
 
         BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
-            List.of(provider), uploadLogService, backupRootGetter, settingFetcher,
+            List.of(provider), uploadLogService, backupRootGetter, maxLogCountSupplier,
             3, Duration.ofMillis(5), 1);
 
         List<BackupUploadLog> results = orchestrator.uploadBackup(
@@ -218,7 +215,7 @@ class BackupUploadOrchestratorTest {
 
         BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
             List.of(failingProvider, healthyProvider), uploadLogService, backupRootGetter,
-            settingFetcher, 0, Duration.ofMillis(5), 0);
+            maxLogCountSupplier, 0, Duration.ofMillis(5), 0);
 
         List<BackupUploadLog> results = orchestrator.uploadBackup(
             completedBackup("backup-4", file.getFileName().toString())).block();
@@ -241,7 +238,8 @@ class BackupUploadOrchestratorTest {
         logStore.put(meta.getName(), failedLog);
 
         BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
-            List.of(), uploadLogService, backupRootGetter, settingFetcher);
+            List.of(), uploadLogService, backupRootGetter, maxLogCountSupplier,
+            3, Duration.ofMillis(5), 1);
 
         StepVerifier.create(orchestrator.retryUpload("log-missing-file"))
             .expectErrorSatisfies(err -> {

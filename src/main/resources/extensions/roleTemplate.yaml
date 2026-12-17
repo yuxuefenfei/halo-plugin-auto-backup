@@ -13,6 +13,7 @@ rules:
   - apiGroups: [ "autobackup.wangwenzhu.cn" ]
     resources:
       - "config-interval"
+      - "base-config"
       - "baidu-netdisk"
       - "baidu-netdisk/config"
       - "baidu-netdisk/auth-url"

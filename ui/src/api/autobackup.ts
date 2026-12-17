@@ -6,6 +6,13 @@ export type StorageChannelType = "BAIDU_NETDISK";
 export type UploadStatus = "PENDING" | "UPLOADING" | "SUCCESS" | "FAILED";
 export type RetentionMode = "NONE" | "COUNT" | "DAYS";
 
+export interface BaseAutoBackupConfig {
+  timeUnit: "HOUR" | "DAY";
+  interval: number;
+  maxBackupCount: number;
+  maxUploadLogCount: number;
+}
+
 export interface MaskedBaiduConfig {
   enabled: boolean;
   appKey: string;
@@ -79,6 +86,18 @@ export interface ListResult<T> {
 export interface TriggerBackupResponse {
   backupName: string;
   message: string;
+}
+
+export async function getBaseConfig(): Promise<BaseAutoBackupConfig> {
+  const { data } = await axios.get<BaseAutoBackupConfig>(`${API_BASE}/base-config`);
+  return data;
+}
+
+export async function updateBaseConfig(
+  payload: BaseAutoBackupConfig
+): Promise<BaseAutoBackupConfig> {
+  const { data } = await axios.put<BaseAutoBackupConfig>(`${API_BASE}/base-config`, payload);
+  return data;
 }
 
 export async function getBaiduConfig(): Promise<MaskedBaiduConfig> {

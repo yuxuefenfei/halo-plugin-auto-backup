@@ -4,7 +4,6 @@ import {
   IconArrowRight,
   IconClipboardLine,
   IconExternalLinkLine,
-  IconLink,
   Toast,
   VAlert,
   VButton,
@@ -32,14 +31,15 @@ import {
 
 const loading = ref(true);
 const saving = ref(false);
-const generatingUrl = ref(false);
+const openingAuthUrl = ref(false);
+const copyingAuthUrl = ref(false);
 const bindingCode = ref(false);
 const testingConnection = ref(false);
 const showAdvanced = ref(false);
+const showReauthPanel = ref(false);
 
 const maskedInfo = ref<MaskedBaiduConfig | null>(null);
 const authStatus = ref<BaiduAuthStatus | null>(null);
-const authorizeUrl = ref("");
 const authCode = ref("");
 const testResult = ref<ConnectionTestResult | null>(null);
 
@@ -91,9 +91,17 @@ const hasUnsavedChanges = computed(() => {
   );
 });
 
+const hasSavedAppKey = computed(() => Boolean(maskedInfo.value?.appKey?.trim()));
+
+const canStartAuth = computed(() => !hasUnsavedChanges.value && hasSavedAppKey.value);
+
 const canTestConnection = computed(
-  () => Boolean(authStatus.value?.authorized || authStatus.value?.hasFallbackRefreshToken)
+  () =>
+    !hasUnsavedChanges.value &&
+    Boolean(authStatus.value?.authorized || authStatus.value?.hasFallbackRefreshToken)
 );
+
+const showAuthPanel = computed(() => !authStatus.value?.authorized || showReauthPanel.value);
 
 function formatDateTime(iso?: string | null): string {
   if (!iso) {
@@ -104,6 +112,25 @@ function formatDateTime(iso?: string | null): string {
     return iso;
   }
   return date.toLocaleString();
+}
+
+/**
+ * 兼容直接粘贴授权码、code=xxx 片段或整段回调链接，自动提取出纯净的 code 值。
+ */
+function extractAuthCode(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return "";
+  }
+  const match = trimmed.match(/(?:[?&#]|^)code=([^&#\s]+)/i);
+  if (match?.[1]) {
+    try {
+      return decodeURIComponent(match[1]).trim();
+    } catch {
+      return match[1].trim();
+    }
+  }
+  return trimmed;
 }
 
 async function loadData() {
@@ -160,47 +187,52 @@ async function handleSaveConfig() {
   }
 }
 
-async function handleGenerateAuthUrl() {
-  generatingUrl.value = true;
+async function handleOpenBaiduAuth() {
+  openingAuthUrl.value = true;
   try {
-    authorizeUrl.value = await getBaiduAuthUrl(form.appKey.trim() || undefined);
-    Toast.success("授权链接已生成，请打开并复制授权码");
+    const url = await getBaiduAuthUrl(maskedInfo.value?.appKey || undefined);
+    const popup = window.open(url, "_blank", "noopener,noreferrer");
+    if (!popup) {
+      try {
+        await navigator.clipboard.writeText(url);
+        Toast.info("浏览器拦截了新标签页，已自动复制授权链接，请手动粘贴打开");
+      } catch {
+        Toast.info("浏览器拦截了新标签页，请点击右侧「复制链接」后手动打开");
+      }
+    }
   } catch (err) {
-    Toast.error(extractErrorMessage(err, "生成授权链接失败"));
+    Toast.error(extractErrorMessage(err, "获取授权链接失败"));
   } finally {
-    generatingUrl.value = false;
+    openingAuthUrl.value = false;
   }
-}
-
-function handleOpenAuthUrl() {
-  if (!authorizeUrl.value) {
-    return;
-  }
-  window.open(authorizeUrl.value, "_blank", "noopener,noreferrer");
 }
 
 async function handleCopyAuthUrl() {
-  if (!authorizeUrl.value) {
-    return;
-  }
+  copyingAuthUrl.value = true;
   try {
-    await navigator.clipboard.writeText(authorizeUrl.value);
+    const url = await getBaiduAuthUrl(maskedInfo.value?.appKey || undefined);
+    await navigator.clipboard.writeText(url);
     Toast.success("授权链接已复制到剪贴板");
-  } catch {
-    Toast.info("请手动复制下方授权链接");
+  } catch (err) {
+    Toast.error(extractErrorMessage(err, "复制授权链接失败"));
+  } finally {
+    copyingAuthUrl.value = false;
   }
 }
 
 async function handleBindAuthCode() {
-  if (!authCode.value.trim()) {
+  const code = extractAuthCode(authCode.value);
+  if (!code) {
     Toast.warning("请先输入百度网盘返回的授权码");
     return;
   }
   bindingCode.value = true;
   try {
-    authStatus.value = await exchangeBaiduAuthCode(authCode.value.trim());
+    authStatus.value = await exchangeBaiduAuthCode(code);
     authCode.value = "";
-    Toast.success("百度网盘 OAuth 授权绑定成功");
+    showReauthPanel.value = false;
+    // 绑定完成后自动执行一次连通性测试，第一时间校验 appName 与远端目录权限
+    await handleTestConnection(true);
   } catch (err) {
     Toast.error(extractErrorMessage(err, "授权码换取 Token 失败"));
   } finally {
@@ -208,16 +240,20 @@ async function handleBindAuthCode() {
   }
 }
 
-async function handleTestConnection() {
+async function handleTestConnection(fromAutoBind = false) {
   testingConnection.value = true;
   testResult.value = null;
   try {
     const result = await testBaiduConnection();
     testResult.value = result;
     if (result.success) {
-      Toast.success("百度网盘连通性测试通过");
+      Toast.success(fromAutoBind ? "授权绑定成功，且连通性测试通过" : "百度网盘连通性测试通过");
     } else {
-      Toast.error(result.message || "连通性测试失败");
+      Toast.error(
+        fromAutoBind
+          ? `授权已绑定，但连通性测试失败：${result.message || "请核对应用名或目录权限"}`
+          : result.message || "连通性测试失败"
+      );
     }
   } catch (err) {
     const msg = extractErrorMessage(err, "测试连接请求失败");
@@ -227,7 +263,7 @@ async function handleTestConnection() {
       remoteDirectory: "",
       accountInfo: "",
     };
-    Toast.error(msg);
+    Toast.error(fromAutoBind ? `授权已绑定，但连通性测试失败：${msg}` : msg);
   } finally {
     testingConnection.value = false;
   }
@@ -417,8 +453,7 @@ onMounted(() => {
           <div>
             <h3 class="section-title">OAuth 2.0 授权与连通性测试</h3>
             <p class="section-desc">
-              先保存 AppKey / SecretKey 与应用名，再按步骤获取授权码完成绑定。动态 Token 将托管在
-              Halo 内部 Secret 中并自动续期。
+              动态 Token 托管在 Halo 内部 Secret 中并自动续期，无需手动维护。
             </p>
           </div>
           <VTag :theme="authStatus?.authorized ? 'primary' : 'default'">
@@ -430,130 +465,145 @@ onMounted(() => {
           上方存储配置存在未保存的修改，请先点击「保存配置」再进行授权或测试连接。
         </div>
 
-        <div v-if="authStatus?.authorized" class="status-box">
-          <div class="status-row">
-            <span class="status-key">当前状态：</span>
-            <span>已完成 OAuth 授权</span>
+        <!-- 已授权态：状态摘要 + 直接操作栏 -->
+        <template v-if="authStatus?.authorized">
+          <div class="status-box">
+            <div class="status-row">
+              <span class="status-key">当前状态：</span>
+              <span>已完成 OAuth 授权</span>
+            </div>
+            <div class="status-row">
+              <span class="status-key">Access Token 摘要：</span>
+              <code>{{ authStatus.maskedAccessToken || "-" }}</code>
+            </div>
+            <div class="status-row">
+              <span class="status-key">Token 到期时间：</span>
+              <span>{{ formatDateTime(authStatus.expiresAt) }}</span>
+            </div>
+            <div class="status-row">
+              <span class="status-key">最近更新时间：</span>
+              <span>{{ formatDateTime(authStatus.updatedAt) }}</span>
+            </div>
           </div>
-          <div class="status-row">
-            <span class="status-key">Access Token 摘要：</span>
-            <code>{{ authStatus.maskedAccessToken || "-" }}</code>
-          </div>
-          <div class="status-row">
-            <span class="status-key">Token 到期时间：</span>
-            <span>{{ formatDateTime(authStatus.expiresAt) }}</span>
-          </div>
-          <div class="status-row">
-            <span class="status-key">最近更新时间：</span>
-            <span>{{ formatDateTime(authStatus.updatedAt) }}</span>
-          </div>
-        </div>
 
+          <div class="oauth-action-bar">
+            <VButton
+              type="secondary"
+              :disabled="!canTestConnection"
+              :loading="testingConnection"
+              @click="handleTestConnection(false)"
+            >
+              测试连接
+            </VButton>
+            <VButton
+              type="default"
+              @click="showReauthPanel = !showReauthPanel"
+            >
+              {{ showReauthPanel ? "收起重新授权" : "重新授权" }}
+            </VButton>
+          </div>
+        </template>
+
+        <!-- 未授权态：简洁提示（如配置了兜底 Token 也允许直接测连） -->
         <div v-else class="status-box-empty">
-          <span class="status-key">当前状态：</span>
-          <span>
-            尚未绑定动态 Token，请按下方步骤完成 OAuth 授权
-            <template v-if="authStatus?.hasFallbackRefreshToken">
-              （已配置兜底 Refresh Token）
-            </template>
-          </span>
+          <div class="status-empty-text">
+            <span class="status-key">当前状态：</span>
+            <span>
+              尚未绑定动态 Token，请完成下方 OAuth 授权
+              <template v-if="authStatus?.hasFallbackRefreshToken">
+                （已配置兜底 Refresh Token）
+              </template>
+            </span>
+          </div>
+          <VButton
+            v-if="authStatus?.hasFallbackRefreshToken"
+            type="default"
+            size="sm"
+            class="shrink-btn"
+            :disabled="!canTestConnection"
+            :loading="testingConnection"
+            @click="handleTestConnection(false)"
+          >
+            测试连接
+          </VButton>
         </div>
 
-        <div class="oauth-steps">
-          <div class="step-block">
-            <div class="step-title">
-              <span class="step-badge">1</span>
-              <span>生成授权链接（oob 模式）</span>
+        <!-- 连通性测试结果 -->
+        <div v-if="testResult" class="test-result">
+          <VAlert
+            :type="testResult.success ? 'success' : 'error'"
+            :title="testResult.success ? '连接测试成功' : '连接测试失败'"
+            :closable="false"
+          >
+            <template #description>
+              <div>{{ testResult.message }}</div>
+              <div v-if="testResult.accountInfo">账号：{{ testResult.accountInfo }}</div>
+              <div v-if="testResult.remoteDirectory">
+                目标目录：<code>{{ testResult.remoteDirectory }}</code>
+              </div>
+            </template>
+          </VAlert>
+        </div>
+
+        <!-- 授权引导面板：未授权默认展开，已授权默认收起（点击「重新授权」展开） -->
+        <div v-if="showAuthPanel" class="auth-panel">
+          <div class="auth-panel-row">
+            <div class="auth-row-header">
+              <span class="auth-row-title">获取授权码（oob 模式）</span>
+              <span v-if="!hasSavedAppKey" class="field-hint">
+                请先在上方填写并保存 AppKey / SecretKey
+              </span>
             </div>
             <VSpace>
               <VButton
-                type="default"
-                :loading="generatingUrl"
-                @click="handleGenerateAuthUrl"
+                type="secondary"
+                :disabled="!canStartAuth"
+                :loading="openingAuthUrl"
+                @click="handleOpenBaiduAuth"
               >
-                <template #icon>
-                  <IconLink class="button-svg-icon" />
-                </template>
-                生成授权链接
-              </VButton>
-              <VButton v-if="authorizeUrl" type="secondary" @click="handleOpenAuthUrl">
                 <template #icon>
                   <IconExternalLinkLine class="button-svg-icon" />
                 </template>
-                打开授权页面
+                前往百度授权
               </VButton>
-              <VButton v-if="authorizeUrl" type="default" @click="handleCopyAuthUrl">
+              <VButton
+                type="default"
+                :disabled="!canStartAuth"
+                :loading="copyingAuthUrl"
+                @click="handleCopyAuthUrl"
+              >
                 <template #icon>
                   <IconClipboardLine class="button-svg-icon" />
                 </template>
                 复制链接
               </VButton>
             </VSpace>
-            <input
-              v-if="authorizeUrl"
-              :value="authorizeUrl"
-              readonly
-              class="field-input readonly-url"
-            />
           </div>
 
-          <div class="step-block">
-            <div class="step-title">
-              <span class="step-badge">2</span>
-              <span>回填授权码并完成绑定</span>
-            </div>
+          <div class="auth-panel-row">
+            <span class="auth-row-title">回填授权码并验证</span>
             <div class="code-row">
               <input
                 v-model="authCode"
                 type="text"
                 class="field-input"
-                placeholder="粘贴百度网盘授权页面返回的授权码（code）"
+                :disabled="!canStartAuth || bindingCode"
+                placeholder="粘贴百度网盘返回的授权码（code）或回调链接"
+                @keyup.enter="handleBindAuthCode"
               />
               <VButton
                 type="secondary"
                 class="shrink-btn"
-                :disabled="!authCode.trim()"
+                :disabled="!canStartAuth || !authCode.trim()"
                 :loading="bindingCode"
                 @click="handleBindAuthCode"
               >
-                绑定授权码
+                绑定并测试
               </VButton>
             </div>
-          </div>
-
-          <div class="step-block">
-            <div class="step-title">
-              <span class="step-badge">3</span>
-              <span>验证连通性与远端目录权限</span>
-            </div>
-            <div class="test-row">
-              <VButton
-                type="default"
-                :disabled="!canTestConnection"
-                :loading="testingConnection"
-                @click="handleTestConnection"
-              >
-                测试连接
-              </VButton>
-              <span v-if="!canTestConnection" class="field-hint">
-                完成 OAuth 授权或配置兜底 Refresh Token 后可测试
-              </span>
-            </div>
-            <div v-if="testResult" class="test-result">
-              <VAlert
-                :type="testResult.success ? 'success' : 'error'"
-                :title="testResult.success ? '连接测试成功' : '连接测试失败'"
-                :closable="false"
-              >
-                <template #description>
-                  <div>{{ testResult.message }}</div>
-                  <div v-if="testResult.accountInfo">账号：{{ testResult.accountInfo }}</div>
-                  <div v-if="testResult.remoteDirectory">
-                    目标目录：<code>{{ testResult.remoteDirectory }}</code>
-                  </div>
-                </template>
-              </VAlert>
-            </div>
+            <span class="field-hint">
+              绑定成功后将自动执行一次连通性测试，验证账号与目标目录权限。
+            </span>
           </div>
         </div>
       </section>
@@ -679,7 +729,7 @@ onMounted(() => {
 }
 
 .field-input {
-  &:hover {
+  &:hover:not(:disabled) {
     border-color: #9ca3af;
   }
 
@@ -687,6 +737,12 @@ onMounted(() => {
     outline: none;
     border-color: #111827;
     box-shadow: 0 0 0 2px rgba(17, 24, 39, 0.08);
+  }
+
+  &:disabled {
+    background: #f3f4f6;
+    color: #9ca3af;
+    cursor: not-allowed;
   }
 }
 
@@ -806,7 +862,7 @@ onMounted(() => {
   border: 1px solid #e5e7eb;
   border-radius: 8px;
   padding: 12px 14px;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px 16px;
@@ -815,14 +871,22 @@ onMounted(() => {
 }
 
 .status-box-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   background: #f9fafb;
   border: 1px solid #e5e7eb;
   border-radius: 8px;
   padding: 10px 14px;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
   font-size: 13px;
   color: #4b5563;
   line-height: 1.5;
+}
+
+.status-empty-text {
+  min-width: 0;
 }
 
 .status-row {
@@ -835,45 +899,42 @@ onMounted(() => {
   color: #6b7280;
 }
 
-.oauth-steps {
+.oauth-action-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.auth-panel {
+  margin-top: 14px;
+  padding: 14px 16px;
+  background: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
-.step-block {
+.auth-panel-row {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.step-title {
+.auth-row-header {
   display: flex;
-  align-items: center;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
+}
+
+.auth-row-title {
   font-size: 13px;
   font-weight: 600;
   color: #1f2937;
-}
-
-.step-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 9999px;
-  background: #f3f4f6;
-  border: 1px solid #d1d5db;
-  color: #374151;
-  font-size: 12px;
-  font-weight: 600;
-  flex-shrink: 0;
-}
-
-.readonly-url {
-  background: #f3f4f6;
-  color: #374151;
 }
 
 .button-svg-icon {
@@ -891,20 +952,18 @@ onMounted(() => {
   flex-shrink: 0;
 }
 
-.test-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
 .test-result {
-  margin-top: 6px;
+  margin-top: 14px;
 }
 
 @media (max-width: 640px) {
   .status-box {
     grid-template-columns: 1fr;
+  }
+
+  .status-box-empty {
+    flex-direction: column;
+    align-items: flex-start;
   }
 }
 </style>

@@ -7,14 +7,19 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.reactive.function.server.ServerResponse;
 import reactor.core.publisher.Mono;
+import run.halo.app.extension.GroupVersion;
 
 /**
- * 统一管理端 CustomEndpoint 异常响应映射，确保各渠道端点返回一致的脱敏错误结构。
+ * 管理端 CustomEndpoint 共享元数据与异常响应映射，确保各渠道端点共享一致的分组版本、文档标签与脱敏错误结构。
  */
 @Slf4j
-public final class EndpointErrorSupport {
+public final class EndpointSupport {
 
-    private EndpointErrorSupport() {
+    public static final String API_TAG = "AutoBackupV1alpha1Console";
+    public static final GroupVersion GROUP_VERSION =
+        new GroupVersion("autobackup.wangwenzhu.cn", "v1alpha1");
+
+    private EndpointSupport() {
     }
 
     public static Mono<ServerResponse> handleError(Throwable err) {

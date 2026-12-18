@@ -1,5 +1,6 @@
 package cn.wangwenzhu.autobackup.storage.baidu;
 
+import cn.wangwenzhu.autobackup.AutoBackupConfiguration;
 import cn.wangwenzhu.autobackup.storage.SecretMasker;
 import cn.wangwenzhu.autobackup.storage.StorageException;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -12,6 +13,7 @@ import java.time.Instant;
 import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -29,7 +31,7 @@ public class BaiduOAuthService {
     private static final Duration REFRESH_AHEAD_WINDOW = Duration.ofMinutes(5);
 
     private final WebClient webClient;
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper;
     private final BaiduTokenStore tokenStore;
     private final Supplier<Mono<BaiduNetdiskConfig>> configSupplier;
     private final String openApiBaseUrl;
@@ -40,19 +42,23 @@ public class BaiduOAuthService {
 
     @Autowired
     public BaiduOAuthService(
+        @Qualifier(AutoBackupConfiguration.DEFAULT_WEB_CLIENT_BEAN) WebClient webClient,
+        @Qualifier(AutoBackupConfiguration.OBJECT_MAPPER_BEAN) ObjectMapper objectMapper,
         BaiduTokenStore tokenStore,
         BaiduNetdiskConfigService configService) {
-        this(WebClient.builder().build(), tokenStore, configService::getConfig,
+        this(webClient, objectMapper, tokenStore, configService::getConfig,
             DEFAULT_OPENAPI_BASE_URL, Clock.systemUTC());
     }
 
     public BaiduOAuthService(
         WebClient webClient,
+        ObjectMapper objectMapper,
         BaiduTokenStore tokenStore,
         Supplier<Mono<BaiduNetdiskConfig>> configSupplier,
         String openApiBaseUrl,
         Clock clock) {
         this.webClient = webClient;
+        this.objectMapper = objectMapper;
         this.tokenStore = tokenStore;
         this.configSupplier = configSupplier;
         this.openApiBaseUrl = openApiBaseUrl.replaceAll("/+$", "");

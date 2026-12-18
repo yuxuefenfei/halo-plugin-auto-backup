@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import cn.wangwenzhu.autobackup.AutoBackupConfiguration;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
 import run.halo.app.extension.ReactiveExtensionClient;
@@ -41,7 +42,7 @@ class BaiduNetdiskConfigServiceTest {
         when(client.create(any(Secret.class)))
             .thenAnswer(inv -> Mono.just(inv.getArgument(0)));
 
-        BaiduNetdiskConfigService service = new BaiduNetdiskConfigService(client);
+        BaiduNetdiskConfigService service = new BaiduNetdiskConfigService(client, new AutoBackupConfiguration().autoBackupObjectMapper());
         BaiduNetdiskConfigService.MaskedBaiduConfig saved = service.updateConfig(req).block();
 
         assertThat(saved).isNotNull();

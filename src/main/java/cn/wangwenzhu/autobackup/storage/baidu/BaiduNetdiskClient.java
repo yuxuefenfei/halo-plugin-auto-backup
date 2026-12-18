@@ -1,5 +1,6 @@
 package cn.wangwenzhu.autobackup.storage.baidu;
 
+import cn.wangwenzhu.autobackup.AutoBackupConfiguration;
 import cn.wangwenzhu.autobackup.storage.RemoteBackupFile;
 import cn.wangwenzhu.autobackup.storage.SecretMasker;
 import cn.wangwenzhu.autobackup.storage.StorageException;
@@ -32,12 +33,12 @@ import java.util.UUID;
 import java.util.concurrent.TimeoutException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.reactive.function.BodyInserters;
-import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientRequestException;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -75,31 +76,23 @@ public class BaiduNetdiskClient {
     private final Duration sliceRetryBackoff;
 
     @Autowired
-    public BaiduNetdiskClient() {
-        this(createDefaultWebClient(), DEFAULT_PAN_BASE_URL, DEFAULT_PCS_BASE_URL,
+    public BaiduNetdiskClient(
+        @Qualifier(AutoBackupConfiguration.BAIDU_WEB_CLIENT_BEAN) WebClient webClient,
+        @Qualifier(AutoBackupConfiguration.OBJECT_MAPPER_BEAN) ObjectMapper objectMapper) {
+        this(webClient, objectMapper, DEFAULT_PAN_BASE_URL, DEFAULT_PCS_BASE_URL,
             CHUNK_SIZE_BYTES, DEFAULT_MAX_SLICE_RETRIES, DEFAULT_SLICE_RETRY_BACKOFF);
     }
 
-    public BaiduNetdiskClient(WebClient webClient, String panBaseUrl, String pcsBaseUrl,
-        int chunkSizeBytes, int maxSliceRetries, Duration sliceRetryBackoff) {
+    public BaiduNetdiskClient(WebClient webClient, ObjectMapper objectMapper, String panBaseUrl,
+        String pcsBaseUrl, int chunkSizeBytes, int maxSliceRetries, Duration sliceRetryBackoff) {
         this.webClient = webClient;
-        this.objectMapper = new ObjectMapper();
+        this.objectMapper = objectMapper;
         this.panBaseUrl = panBaseUrl.replaceAll("/+$", "");
         this.pcsBaseUrl = pcsBaseUrl.replaceAll("/+$", "");
         this.chunkSizeBytes = chunkSizeBytes > 0 ? chunkSizeBytes : CHUNK_SIZE_BYTES;
         this.maxSliceRetries = Math.max(0, maxSliceRetries);
         this.sliceRetryBackoff = sliceRetryBackoff != null && !sliceRetryBackoff.isNegative()
             ? sliceRetryBackoff : DEFAULT_SLICE_RETRY_BACKOFF;
-    }
-
-    private static WebClient createDefaultWebClient() {
-        ExchangeStrategies strategies = ExchangeStrategies.builder()
-            .codecs(cfg -> cfg.defaultCodecs().maxInMemorySize(2 * 1024 * 1024))
-            .build();
-        return WebClient.builder()
-            .defaultHeader("User-Agent", "pan.baidu.com")
-            .exchangeStrategies(strategies)
-            .build();
     }
 
     public record UserInfo(String baiduName, String netdiskName, int vipType) {

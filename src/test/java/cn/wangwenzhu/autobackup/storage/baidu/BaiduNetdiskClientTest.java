@@ -2,6 +2,7 @@ package cn.wangwenzhu.autobackup.storage.baidu;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import cn.wangwenzhu.autobackup.AutoBackupConfiguration;
 import cn.wangwenzhu.autobackup.storage.RemoteBackupFile;
 import cn.wangwenzhu.autobackup.storage.StorageException;
 import cn.wangwenzhu.autobackup.storage.StorageUploadResult;
@@ -38,6 +39,7 @@ class BaiduNetdiskClientTest {
         String baseUrl = mockServer.url("").toString();
         client = new BaiduNetdiskClient(
             WebClient.builder().build(),
+            new AutoBackupConfiguration().autoBackupObjectMapper(),
             baseUrl,
             baseUrl,
             BaiduNetdiskClient.CHUNK_SIZE_BYTES,
@@ -138,7 +140,7 @@ class BaiduNetdiskClientTest {
         // Use small chunk size (10 bytes) -> 25 bytes = 3 slices (10, 10, 5)
         String baseUrl = mockServer.url("").toString();
         BaiduNetdiskClient smallChunkClient = new BaiduNetdiskClient(
-            WebClient.builder().build(), baseUrl, baseUrl, 10, 2, Duration.ofMillis(10));
+            WebClient.builder().build(), new AutoBackupConfiguration().autoBackupObjectMapper(), baseUrl, baseUrl, 10, 2, Duration.ofMillis(10));
 
         byte[] content = "0123456789abcdefghij12345".getBytes();
         Path file = tempDir.resolve("halo-backup-retry-slice.zip");

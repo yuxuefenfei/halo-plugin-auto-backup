@@ -1,6 +1,6 @@
 package cn.wangwenzhu.autobackup.storage.baidu;
 
-import cn.wangwenzhu.autobackup.EndpointErrorSupport;
+import cn.wangwenzhu.autobackup.EndpointSupport;
 import cn.wangwenzhu.autobackup.storage.ConnectionTestResult;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
@@ -21,8 +21,6 @@ import run.halo.app.extension.GroupVersion;
 @RequiredArgsConstructor
 public class BaiduNetdiskEndpoint implements CustomEndpoint {
 
-    private static final String API_TAG = "AutoBackupV1alpha1Console";
-
     private final BaiduNetdiskConfigService baiduConfigService;
     private final BaiduOAuthService baiduOAuthService;
     private final BaiduNetdiskStorageProvider baiduStorageProvider;
@@ -36,36 +34,36 @@ public class BaiduNetdiskEndpoint implements CustomEndpoint {
             .GET("/baidu-netdisk/config", this::getBaiduConfig,
                 builder -> builder.operationId("getBaiduNetdiskConfig")
                     .description("Get masked Baidu Netdisk configuration")
-                    .tag(API_TAG)
+                    .tag(EndpointSupport.API_TAG)
                     .response(Builder.responseBuilder()
                         .implementation(BaiduNetdiskConfigService.MaskedBaiduConfig.class)))
             .PUT("/baidu-netdisk/config", this::updateBaiduConfig,
                 builder -> builder.operationId("updateBaiduNetdiskConfig")
                     .description("Update Baidu Netdisk configuration")
-                    .tag(API_TAG)
+                    .tag(EndpointSupport.API_TAG)
                     .response(Builder.responseBuilder()
                         .implementation(BaiduNetdiskConfigService.MaskedBaiduConfig.class)))
             .GET("/baidu-netdisk/auth-url", this::getBaiduAuthUrl,
                 builder -> builder.operationId("getBaiduNetdiskAuthUrl")
                     .description("Generate Baidu Netdisk OAuth oob authorization URL")
-                    .tag(API_TAG)
+                    .tag(EndpointSupport.API_TAG)
                     .response(Builder.responseBuilder().implementation(Map.class)))
             .POST("/baidu-netdisk/auth-code", this::exchangeBaiduAuthCode,
                 builder -> builder.operationId("exchangeBaiduNetdiskAuthCode")
                     .description("Exchange Baidu Netdisk OAuth authorization code for token")
-                    .tag(API_TAG)
+                    .tag(EndpointSupport.API_TAG)
                     .response(Builder.responseBuilder()
                         .implementation(BaiduOAuthService.AuthStatus.class)))
             .GET("/baidu-netdisk/auth-status", this::getBaiduAuthStatus,
                 builder -> builder.operationId("getBaiduNetdiskAuthStatus")
                     .description("Get masked Baidu Netdisk authorization status")
-                    .tag(API_TAG)
+                    .tag(EndpointSupport.API_TAG)
                     .response(Builder.responseBuilder()
                         .implementation(BaiduOAuthService.AuthStatus.class)))
             .POST("/baidu-netdisk/test-connection", this::testBaiduConnection,
                 builder -> builder.operationId("testBaiduNetdiskConnection")
                     .description("Test Baidu Netdisk connectivity and remote directory access")
-                    .tag(API_TAG)
+                    .tag(EndpointSupport.API_TAG)
                     .response(Builder.responseBuilder()
                         .implementation(ConnectionTestResult.class)))
             .build();
@@ -74,21 +72,21 @@ public class BaiduNetdiskEndpoint implements CustomEndpoint {
     private Mono<ServerResponse> getBaiduConfig(ServerRequest request) {
         return baiduConfigService.getMaskedConfig()
             .flatMap(cfg -> ServerResponse.ok().bodyValue(cfg))
-            .onErrorResume(EndpointErrorSupport::handleError);
+            .onErrorResume(EndpointSupport::handleError);
     }
 
     private Mono<ServerResponse> updateBaiduConfig(ServerRequest request) {
         return request.bodyToMono(BaiduNetdiskConfigService.UpdateBaiduConfigRequest.class)
             .flatMap(baiduConfigService::updateConfig)
             .flatMap(cfg -> ServerResponse.ok().bodyValue(cfg))
-            .onErrorResume(EndpointErrorSupport::handleError);
+            .onErrorResume(EndpointSupport::handleError);
     }
 
     private Mono<ServerResponse> getBaiduAuthUrl(ServerRequest request) {
         String appKeyOverride = request.queryParam("appKey").orElse(null);
         return baiduOAuthService.buildAuthorizeUrl(appKeyOverride)
             .flatMap(url -> ServerResponse.ok().bodyValue(Map.of("authorizeUrl", url)))
-            .onErrorResume(EndpointErrorSupport::handleError);
+            .onErrorResume(EndpointSupport::handleError);
     }
 
     private Mono<ServerResponse> exchangeBaiduAuthCode(ServerRequest request) {
@@ -96,23 +94,23 @@ public class BaiduNetdiskEndpoint implements CustomEndpoint {
             .flatMap(body -> baiduOAuthService.exchangeAuthorizationCode(
                 body != null ? body.code() : null))
             .flatMap(status -> ServerResponse.ok().bodyValue(status))
-            .onErrorResume(EndpointErrorSupport::handleError);
+            .onErrorResume(EndpointSupport::handleError);
     }
 
     private Mono<ServerResponse> getBaiduAuthStatus(ServerRequest request) {
         return baiduOAuthService.getAuthStatus()
             .flatMap(status -> ServerResponse.ok().bodyValue(status))
-            .onErrorResume(EndpointErrorSupport::handleError);
+            .onErrorResume(EndpointSupport::handleError);
     }
 
     private Mono<ServerResponse> testBaiduConnection(ServerRequest request) {
         return baiduStorageProvider.testConnection()
             .flatMap(result -> ServerResponse.ok().bodyValue(result))
-            .onErrorResume(EndpointErrorSupport::handleError);
+            .onErrorResume(EndpointSupport::handleError);
     }
 
     @Override
     public GroupVersion groupVersion() {
-        return new GroupVersion("autobackup.wangwenzhu.cn", "v1alpha1");
+        return EndpointSupport.GROUP_VERSION;
     }
 }

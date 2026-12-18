@@ -17,6 +17,7 @@ import okhttp3.mockwebserver.MockWebServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import cn.wangwenzhu.autobackup.AutoBackupConfiguration;
 import cn.wangwenzhu.autobackup.storage.StorageException;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Flux;
@@ -57,6 +58,7 @@ class BaiduOAuthServiceTest {
         Clock fixedClock = Clock.fixed(Instant.parse("2026-12-16T08:00:00Z"), ZoneOffset.UTC);
         oauthService = new BaiduOAuthService(
             WebClient.builder().build(),
+            new AutoBackupConfiguration().autoBackupObjectMapper(),
             tokenStore,
             () -> Mono.just(cfg),
             mockServer.url("").toString(),

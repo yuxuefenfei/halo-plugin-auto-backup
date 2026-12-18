@@ -1,14 +1,14 @@
 package cn.wangwenzhu.autobackup.storage.baidu;
 
+import cn.wangwenzhu.autobackup.AutoBackupConfiguration;
 import cn.wangwenzhu.autobackup.storage.SecretMasker;
 import cn.wangwenzhu.autobackup.storage.StorageException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
 import run.halo.app.extension.Metadata;
@@ -21,15 +21,20 @@ import run.halo.app.extension.Secret;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class BaiduNetdiskConfigService {
 
     public static final String CONFIG_SECRET_NAME = "halo-plugin-auto-backup-baidu-config";
     private static final String KEY_CONFIG_JSON = "config";
 
     private final ReactiveExtensionClient client;
-    private final ObjectMapper objectMapper = new ObjectMapper()
-        .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+    private final ObjectMapper objectMapper;
+
+    public BaiduNetdiskConfigService(
+        ReactiveExtensionClient client,
+        @Qualifier(AutoBackupConfiguration.OBJECT_MAPPER_BEAN) ObjectMapper objectMapper) {
+        this.client = client;
+        this.objectMapper = objectMapper;
+    }
 
     public record MaskedBaiduConfig(
         boolean enabled,

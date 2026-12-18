@@ -38,7 +38,6 @@ import run.halo.app.migration.Backup;
 @RequiredArgsConstructor
 public class AutoBackupEndpoint implements CustomEndpoint {
 
-    private static final String API_TAG = "AutoBackupV1alpha1Console";
     private static final Duration SSE_HEARTBEAT_INTERVAL = Duration.ofSeconds(15);
 
     private final BaseConfigService baseConfigService;
@@ -76,38 +75,38 @@ public class AutoBackupEndpoint implements CustomEndpoint {
             .GET("/config-interval", this::interval,
                 builder -> builder.operationId("intervalMapping")
                     .description("Get backup interval options")
-                    .tag(API_TAG)
+                    .tag(EndpointSupport.API_TAG)
                     .response(Builder.responseBuilder()
                         .implementation(ListResult.generateGenericClass(IntervalVo.class))))
             .GET("/base-config", this::getBaseConfig,
                 builder -> builder.operationId("getBaseAutoBackupConfig")
                     .description("Get base auto-backup settings")
-                    .tag(API_TAG)
+                    .tag(EndpointSupport.API_TAG)
                     .response(Builder.responseBuilder().implementation(AutoBackupConfig.class)))
             .PUT("/base-config", this::updateBaseConfig,
                 builder -> builder.operationId("updateBaseAutoBackupConfig")
                     .description("Update base auto-backup settings and reschedule task")
-                    .tag(API_TAG)
+                    .tag(EndpointSupport.API_TAG)
                     .response(Builder.responseBuilder().implementation(AutoBackupConfig.class)))
             .GET("/upload-logs", this::listUploadLogs,
                 builder -> builder.operationId("listBackupUploadLogs")
                     .description("List cloud backup upload logs with pagination and filters")
-                    .tag(API_TAG)
+                    .tag(EndpointSupport.API_TAG)
                     .response(Builder.responseBuilder()
                         .implementation(ListResult.generateGenericClass(UploadLogItemVo.class))))
             .GET("/upload-logs/events", this::streamUploadEvents,
                 builder -> builder.operationId("streamBackupUploadEvents")
                     .description("Stream real-time upload status and slice progress events via SSE")
-                    .tag(API_TAG))
+                    .tag(EndpointSupport.API_TAG))
             .POST("/upload-logs/{name}/retry", this::retryUploadLog,
                 builder -> builder.operationId("retryBackupUploadLog")
                     .description("Retry a failed backup upload log record")
-                    .tag(API_TAG)
+                    .tag(EndpointSupport.API_TAG)
                     .response(Builder.responseBuilder().implementation(UploadLogItemVo.class)))
             .POST("/backup-and-upload", this::triggerBackupAndUpload,
                 builder -> builder.operationId("triggerBackupAndUpload")
                     .description("Trigger a full backup and cloud upload immediately")
-                    .tag(API_TAG)
+                    .tag(EndpointSupport.API_TAG)
                     .response(Builder.responseBuilder().implementation(Map.class)))
             .build();
     }
@@ -123,7 +122,7 @@ public class AutoBackupEndpoint implements CustomEndpoint {
     private Mono<ServerResponse> getBaseConfig(ServerRequest request) {
         return baseConfigService.getConfig()
             .flatMap(cfg -> ServerResponse.ok().bodyValue(cfg))
-            .onErrorResume(EndpointErrorSupport::handleError);
+            .onErrorResume(EndpointSupport::handleError);
     }
 
     private Mono<ServerResponse> updateBaseConfig(ServerRequest request) {
@@ -134,7 +133,7 @@ public class AutoBackupEndpoint implements CustomEndpoint {
                 autoBackupTask.rescheduleTask(false);
             })
             .flatMap(cfg -> ServerResponse.ok().bodyValue(cfg))
-            .onErrorResume(EndpointErrorSupport::handleError);
+            .onErrorResume(EndpointSupport::handleError);
     }
 
     private Mono<ServerResponse> streamUploadEvents(ServerRequest request) {
@@ -176,7 +175,7 @@ public class AutoBackupEndpoint implements CustomEndpoint {
                     result.getTotal(), items);
             }).subscribeOn(Schedulers.boundedElastic()))
             .flatMap(voResult -> ServerResponse.ok().bodyValue(voResult))
-            .onErrorResume(EndpointErrorSupport::handleError);
+            .onErrorResume(EndpointSupport::handleError);
     }
 
     private Mono<ServerResponse> retryUploadLog(ServerRequest request) {
@@ -185,7 +184,7 @@ public class AutoBackupEndpoint implements CustomEndpoint {
             .flatMap(logRecord -> Mono.fromCallable(() -> toLogVo(logRecord))
                 .subscribeOn(Schedulers.boundedElastic()))
             .flatMap(vo -> ServerResponse.accepted().bodyValue(vo))
-            .onErrorResume(EndpointErrorSupport::handleError);
+            .onErrorResume(EndpointSupport::handleError);
     }
 
     private Mono<ServerResponse> triggerBackupAndUpload(ServerRequest request) {
@@ -195,7 +194,7 @@ public class AutoBackupEndpoint implements CustomEndpoint {
                 "backupName", backup.getMetadata().getName(),
                 "message", "已触发备份任务，打包完成后将自动执行云端上传"
             )))
-            .onErrorResume(EndpointErrorSupport::handleError);
+            .onErrorResume(EndpointSupport::handleError);
     }
 
     private UploadLogItemVo toLogVo(BackupUploadLog record) {
@@ -261,6 +260,6 @@ public class AutoBackupEndpoint implements CustomEndpoint {
 
     @Override
     public GroupVersion groupVersion() {
-        return new GroupVersion("autobackup.wangwenzhu.cn", "v1alpha1");
+        return EndpointSupport.GROUP_VERSION;
     }
 }

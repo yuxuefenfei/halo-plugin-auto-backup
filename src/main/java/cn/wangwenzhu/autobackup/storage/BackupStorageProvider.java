@@ -1,70 +1,58 @@
 package cn.wangwenzhu.autobackup.storage;
 
-import java.nio.file.Path;
 import java.util.List;
-import java.util.function.Consumer;
 import reactor.core.publisher.Mono;
 
 /**
- * Storage provider SPI for remote backup destinations.
- * Implementations must stay focused on cloud-vendor protocol operations only;
- * retry, log persistence, and remote retention cleanup are handled by BackupUploadOrchestrator.
+ * 多云备份存储提供者 SPI。
+ * 实现类仅聚焦具体云厂商的协议交互；重试、日志落库、进度广播与远端安全清理统一由 BackupUploadOrchestrator 编排。
  */
 public interface BackupStorageProvider {
 
     /**
-     * Unique channel identifier for this storage provider.
+     * 当前存储渠道的唯一标识。
      */
     StorageChannelType channelType();
 
     /**
-     * Returns whether this storage channel is currently enabled in user settings.
+     * 当前存储渠道是否已在配置中启用。
      */
     Mono<Boolean> isEnabled();
 
     /**
-     * Returns the configured remote retention policy for this channel.
+     * 获取当前渠道配置的远端保留策略。
      */
     Mono<RetentionPolicy> getRetentionPolicy();
 
     /**
-     * Maximum single-file size in bytes supported by this provider (default 4 GiB).
+     * 单文件体积上限（默认 4 GiB）。
      */
     default long maxFileSizeBytes() {
         return 4L * 1024 * 1024 * 1024;
     }
 
     /**
-     * Tests connectivity, credentials, and target directory access.
+     * 测试连通性、凭据有效性及目标目录权限。
      */
     Mono<ConnectionTestResult> testConnection();
 
     /**
-     * Streams a local backup archive to the configured remote directory.
-     * Implementations must not load the entire file into JVM heap memory.
+     * 流式上传本地备份归档至远端目录，实现类不得将整包读入 JVM 堆内存。
      */
-    Mono<StorageUploadResult> uploadFile(Path localFile, String remoteFilename);
+    Mono<StorageUploadResult> upload(UploadRequest request);
 
     /**
-     * 带分片进度回调的上传重载，默认委托给无回调版本以保持多云 SPI 向后兼容。
+     * 列举远端目标目录下的备份文件。
      */
-    default Mono<StorageUploadResult> uploadFile(Path localFile, String remoteFilename,
-        Consumer<UploadProgress> progressListener) {
-        return uploadFile(localFile, remoteFilename);
-    }
+    Mono<List<RemoteBackupFile>> listFiles();
 
     /**
-     * Lists files currently stored in the configured remote backup directory.
+     * 按完整远端路径删除单个远端备份文件。
      */
-    Mono<List<RemoteBackupFile>> listBackupFiles();
+    Mono<Void> deleteFile(String remotePath);
 
     /**
-     * Deletes a single remote file by its full remote path.
-     */
-    Mono<Void> deleteRemoteFile(String remotePath);
-
-    /**
-     * Refreshes access credentials when the orchestrator catches a token-expired error.
+     * 当编排器捕获凭据过期异常时刷新访问凭据（无 OAuth 场景使用默认空实现）。
      */
     default Mono<Void> refreshCredentials() {
         return Mono.empty();

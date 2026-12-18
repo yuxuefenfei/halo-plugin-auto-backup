@@ -4,12 +4,10 @@ import cn.wangwenzhu.autobackup.storage.RetentionPolicy;
 import lombok.Data;
 
 /**
- * User configuration model for the Baidu Netdisk storage channel (settings group: baiduNetdisk).
+ * 百度网盘存储渠道配置模型（持久化在独立 Halo Secret 中）。
  */
 @Data
 public class BaiduNetdiskConfig {
-
-    public static final String SETTINGS_GROUP = "baiduNetdisk";
 
     private boolean enabled = false;
     private String appKey = "";
@@ -19,7 +17,6 @@ public class BaiduNetdiskConfig {
     private String retentionMode = "NONE";
     private Integer retentionCount = 5;
     private Integer retentionDays = 30;
-    private String fallbackRefreshToken = "";
 
     public RetentionPolicy toRetentionPolicy() {
         if ("COUNT".equalsIgnoreCase(retentionMode)) {
@@ -34,7 +31,7 @@ public class BaiduNetdiskConfig {
     }
 
     /**
-     * Builds the normalized Baidu Netdisk target directory: /apps/{appName}/{remoteDir}.
+     * 拼接规范化的百度网盘远端基础目录：/apps/{appName}/{remoteDir}。
      */
     public String buildRemoteBaseDir() {
         String cleanAppName = sanitizeSegment(appName);

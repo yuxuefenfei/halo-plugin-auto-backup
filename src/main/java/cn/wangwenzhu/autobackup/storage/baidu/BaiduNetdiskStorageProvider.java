@@ -8,9 +8,7 @@ import cn.wangwenzhu.autobackup.storage.SecretMasker;
 import cn.wangwenzhu.autobackup.storage.StorageChannelType;
 import cn.wangwenzhu.autobackup.storage.StorageException;
 import cn.wangwenzhu.autobackup.storage.StorageUploadResult;
-import cn.wangwenzhu.autobackup.storage.UploadProgress;
-import java.util.function.Consumer;
-import java.nio.file.Path;
+import cn.wangwenzhu.autobackup.storage.UploadRequest;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -26,7 +24,6 @@ public class BaiduNetdiskStorageProvider implements BackupStorageProvider {
     private final BaiduNetdiskClient netdiskClient;
     private final BaiduOAuthService oauthService;
     private final BaiduNetdiskConfigService configService;
-
 
     @Override
     public StorageChannelType channelType() {
@@ -81,30 +78,24 @@ public class BaiduNetdiskStorageProvider implements BackupStorageProvider {
     }
 
     @Override
-    public Mono<StorageUploadResult> uploadFile(Path localFile, String remoteFilename) {
-        return uploadFile(localFile, remoteFilename, null);
-    }
-
-    @Override
-    public Mono<StorageUploadResult> uploadFile(Path localFile, String remoteFilename,
-        Consumer<UploadProgress> progressListener) {
+    public Mono<StorageUploadResult> upload(UploadRequest request) {
         return fetchConfig()
             .flatMap(config -> {
                 String remotePath;
                 try {
-                    remotePath = config.buildRemoteFilePath(remoteFilename);
+                    remotePath = config.buildRemoteFilePath(request.remoteFilename());
                 } catch (IllegalArgumentException e) {
                     return Mono.error(StorageException.nonRetryable(
                         "BAIDU_INVALID_CONFIG", e.getMessage()));
                 }
                 return oauthService.getValidAccessToken()
                     .flatMap(token -> netdiskClient.uploadFileChunked(
-                        token, localFile, remotePath, progressListener));
+                        token, request.localFile(), remotePath, request::reportProgress));
             });
     }
 
     @Override
-    public Mono<List<RemoteBackupFile>> listBackupFiles() {
+    public Mono<List<RemoteBackupFile>> listFiles() {
         return fetchConfig()
             .flatMap(config -> {
                 String remoteDir;
@@ -121,7 +112,7 @@ public class BaiduNetdiskStorageProvider implements BackupStorageProvider {
     }
 
     @Override
-    public Mono<Void> deleteRemoteFile(String remotePath) {
+    public Mono<Void> deleteFile(String remotePath) {
         return oauthService.getValidAccessToken()
             .flatMap(token -> executeWithSingleTokenRefresh(
                 token, t -> netdiskClient.deleteFile(t, remotePath)));

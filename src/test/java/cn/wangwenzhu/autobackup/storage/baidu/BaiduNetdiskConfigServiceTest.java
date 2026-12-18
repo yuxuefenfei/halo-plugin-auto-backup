@@ -8,7 +8,6 @@ import static org.mockito.Mockito.when;
 
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
-import run.halo.app.extension.ConfigMap;
 import run.halo.app.extension.ReactiveExtensionClient;
 import run.halo.app.extension.Secret;
 import tools.jackson.databind.json.JsonMapper;
@@ -35,12 +34,9 @@ class BaiduNetdiskConfigServiceTest {
 
         assertThat(req.enabled()).isFalse();
         assertThat(req.clearSecretKey()).isNull();
-        assertThat(req.clearFallbackRefreshToken()).isNull();
 
         ReactiveExtensionClient client = mock(ReactiveExtensionClient.class);
         when(client.fetch(eq(Secret.class), eq(BaiduNetdiskConfigService.CONFIG_SECRET_NAME)))
-            .thenReturn(Mono.empty());
-        when(client.fetch(eq(ConfigMap.class), eq(BaiduNetdiskConfigService.LEGACY_CONFIGMAP_NAME)))
             .thenReturn(Mono.empty());
         when(client.create(any(Secret.class)))
             .thenAnswer(inv -> Mono.just(inv.getArgument(0)));

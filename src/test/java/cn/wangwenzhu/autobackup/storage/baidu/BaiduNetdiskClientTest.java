@@ -86,7 +86,7 @@ class BaiduNetdiskClientTest {
         mockServer.enqueue(jsonResponse(
             "{\"errno\":0,\"path\":\"" + remotePath + "\",\"size\":" + totalSize + "}"));
 
-        StepVerifier.create(client.uploadFileChunked("tok-123", file, remotePath))
+        StepVerifier.create(client.uploadFileChunked("tok-123", file, remotePath, null))
             .assertNext((StorageUploadResult res) -> {
                 assertThat(res.remotePath()).isEqualTo(remotePath);
                 assertThat(res.fileSize()).isEqualTo(totalSize);
@@ -164,7 +164,7 @@ class BaiduNetdiskClientTest {
         mockServer.enqueue(jsonResponse(
             "{\"errno\":0,\"path\":\"" + remotePath + "\",\"size\":" + content.length + "}"));
 
-        StepVerifier.create(smallChunkClient.uploadFileChunked("tok-123", file, remotePath))
+        StepVerifier.create(smallChunkClient.uploadFileChunked("tok-123", file, remotePath, null))
             .assertNext(res -> {
                 assertThat(res.remotePath()).isEqualTo(remotePath);
                 assertThat(res.fileSize()).isEqualTo(content.length);
@@ -216,7 +216,7 @@ class BaiduNetdiskClientTest {
             .addHeader("Content-Type", "text/json")
             .setBody("{\"error_code\":31211,\"error_msg\":\"superfile2 upload request, transfer-encoding can't be chunked!\"}"));
 
-        StepVerifier.create(client.uploadFileChunked("tok-123", file, "/apps/demo/a.zip"))
+        StepVerifier.create(client.uploadFileChunked("tok-123", file, "/apps/demo/a.zip", null))
             .expectErrorSatisfies(err -> {
                 assertThat(err).isInstanceOf(StorageException.class);
                 StorageException se = (StorageException) err;
@@ -238,7 +238,7 @@ class BaiduNetdiskClientTest {
             .addHeader("Content-Type", "application/json")
             .setBody("{\"error_code\":111,\"error_msg\":\"Access token expired\"}"));
 
-        StepVerifier.create(client.uploadFileChunked("tok-123", file, "/apps/demo/a.zip"))
+        StepVerifier.create(client.uploadFileChunked("tok-123", file, "/apps/demo/a.zip", null))
             .expectErrorSatisfies(err -> {
                 assertThat(err).isInstanceOf(StorageException.class);
                 StorageException se = (StorageException) err;
@@ -260,7 +260,7 @@ class BaiduNetdiskClientTest {
         mockServer.enqueue(jsonResponse("{\"md5\":\"00000000000000000000000000000000\"}"));
         mockServer.enqueue(jsonResponse("{\"md5\":\"00000000000000000000000000000000\"}"));
 
-        StepVerifier.create(client.uploadFileChunked("tok-123", file, "/apps/demo/a.zip"))
+        StepVerifier.create(client.uploadFileChunked("tok-123", file, "/apps/demo/a.zip", null))
             .expectErrorSatisfies(err -> {
                 assertThat(err).isInstanceOf(StorageException.class);
                 StorageException se = (StorageException) err;

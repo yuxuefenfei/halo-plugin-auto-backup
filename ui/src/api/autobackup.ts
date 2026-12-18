@@ -24,8 +24,6 @@ export interface MaskedBaiduConfig {
   retentionMode: RetentionMode;
   retentionCount: number;
   retentionDays: number;
-  hasFallbackRefreshToken: boolean;
-  maskedFallbackRefreshToken: string;
 }
 
 export interface UpdateBaiduConfigRequest {
@@ -38,15 +36,12 @@ export interface UpdateBaiduConfigRequest {
   retentionMode: RetentionMode;
   retentionCount: number;
   retentionDays: number;
-  fallbackRefreshToken?: string;
-  clearFallbackRefreshToken?: boolean;
 }
 
 export interface BaiduAuthStatus {
   authorized: boolean;
   expiresAt?: string | null;
   updatedAt?: string | null;
-  hasFallbackRefreshToken: boolean;
   maskedAccessToken: string;
 }
 

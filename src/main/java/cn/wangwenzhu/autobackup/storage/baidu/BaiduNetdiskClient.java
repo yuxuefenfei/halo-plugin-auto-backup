@@ -81,12 +81,6 @@ public class BaiduNetdiskClient {
     }
 
     public BaiduNetdiskClient(WebClient webClient, String panBaseUrl, String pcsBaseUrl,
-        int chunkSizeBytes) {
-        this(webClient, panBaseUrl, pcsBaseUrl, chunkSizeBytes,
-            DEFAULT_MAX_SLICE_RETRIES, DEFAULT_SLICE_RETRY_BACKOFF);
-    }
-
-    public BaiduNetdiskClient(WebClient webClient, String panBaseUrl, String pcsBaseUrl,
         int chunkSizeBytes, int maxSliceRetries, Duration sliceRetryBackoff) {
         this.webClient = webClient;
         this.objectMapper = new ObjectMapper();
@@ -144,11 +138,6 @@ public class BaiduNetdiskClient {
      * 4) 顺序调用 superfile2 上传分片，单片异常时独立退避重试并轮换节点；
      * 5) 调用 create 合并为最终文件。
      */
-    public Mono<StorageUploadResult> uploadFileChunked(String accessToken, Path localFile,
-        String remotePath) {
-        return uploadFileChunked(accessToken, localFile, remotePath, null);
-    }
-
     public Mono<StorageUploadResult> uploadFileChunked(String accessToken, Path localFile,
         String remotePath, Consumer<UploadProgress> progressListener) {
         Consumer<UploadProgress> listener = progressListener != null ? progressListener : ignored -> { };

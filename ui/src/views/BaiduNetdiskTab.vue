@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import {
   IconArrowDown,
-  IconArrowRight,
   IconClipboardLine,
   IconExternalLinkLine,
   Toast,
@@ -35,7 +34,6 @@ const openingAuthUrl = ref(false);
 const copyingAuthUrl = ref(false);
 const bindingCode = ref(false);
 const testingConnection = ref(false);
-const showAdvanced = ref(false);
 const showReauthPanel = ref(false);
 
 const maskedInfo = ref<MaskedBaiduConfig | null>(null);
@@ -58,7 +56,6 @@ const form = reactive({
   retentionMode: "NONE" as RetentionMode,
   retentionCount: 5,
   retentionDays: 30,
-  fallbackRefreshToken: "",
 });
 
 const selectedRetentionLabel = computed(
@@ -86,8 +83,7 @@ const hasUnsavedChanges = computed(() => {
     form.remoteDir.trim() !== (saved.remoteDir ?? "halo-backups") ||
     form.retentionMode !== ((saved.retentionMode || "NONE") as RetentionMode) ||
     Number(form.retentionCount) !== (saved.retentionCount || 5) ||
-    Number(form.retentionDays) !== (saved.retentionDays || 30) ||
-    form.fallbackRefreshToken.trim().length > 0
+    Number(form.retentionDays) !== (saved.retentionDays || 30)
   );
 });
 
@@ -96,9 +92,7 @@ const hasSavedAppKey = computed(() => Boolean(maskedInfo.value?.appKey?.trim()))
 const canStartAuth = computed(() => !hasUnsavedChanges.value && hasSavedAppKey.value);
 
 const canTestConnection = computed(
-  () =>
-    !hasUnsavedChanges.value &&
-    Boolean(authStatus.value?.authorized || authStatus.value?.hasFallbackRefreshToken)
+  () => !hasUnsavedChanges.value && Boolean(authStatus.value?.authorized)
 );
 
 const showAuthPanel = computed(() => !authStatus.value?.authorized || showReauthPanel.value);
@@ -147,7 +141,6 @@ async function loadData() {
     form.retentionMode = (cfg.retentionMode || "NONE") as RetentionMode;
     form.retentionCount = cfg.retentionCount || 5;
     form.retentionDays = cfg.retentionDays || 30;
-    form.fallbackRefreshToken = "";
   } catch (err) {
     Toast.error(extractErrorMessage(err, "加载百度网盘配置失败"));
   } finally {
@@ -173,11 +166,9 @@ async function handleSaveConfig() {
       retentionMode: form.retentionMode,
       retentionCount: Number(form.retentionCount) || 5,
       retentionDays: Number(form.retentionDays) || 30,
-      fallbackRefreshToken: form.fallbackRefreshToken.trim() || undefined,
     });
     maskedInfo.value = updated;
     form.secretKey = "";
-    form.fallbackRefreshToken = "";
     authStatus.value = await getBaiduAuthStatus();
     Toast.success("百度网盘配置已保存");
   } catch (err) {
@@ -406,37 +397,6 @@ onMounted(() => {
             />
           </div>
 
-          <div class="advanced-block">
-            <button
-              type="button"
-              class="advanced-toggle"
-              @click="showAdvanced = !showAdvanced"
-            >
-              <IconArrowDown v-if="showAdvanced" class="toggle-icon" />
-              <IconArrowRight v-else class="toggle-icon" />
-              <span>高级选项（兜底 Refresh Token）</span>
-              <span v-if="maskedInfo?.hasFallbackRefreshToken" class="secret-badge">
-                已配置（{{ maskedInfo.maskedFallbackRefreshToken }}）
-              </span>
-            </button>
-
-            <div v-if="showAdvanced" class="advanced-body">
-              <div class="form-item">
-                <label class="field-label">兜底 Refresh Token（可选）</label>
-                <input
-                  v-model="form.fallbackRefreshToken"
-                  type="password"
-                  autocomplete="new-password"
-                  class="field-input"
-                  :placeholder="
-                    maskedInfo?.hasFallbackRefreshToken
-                      ? '留空则保持现有兜底 refresh_token 不变'
-                      : '仅在未走 OAuth 授权码流程或内部 Token 丢失时作为兜底使用'
-                  "
-                />
-              </div>
-            </div>
-          </div>
         </div>
 
         <div class="form-actions">
@@ -504,28 +464,12 @@ onMounted(() => {
           </div>
         </template>
 
-        <!-- 未授权态：简洁提示（如配置了兜底 Token 也允许直接测连） -->
+        <!-- 未授权态：简洁提示 -->
         <div v-else class="status-box-empty">
           <div class="status-empty-text">
             <span class="status-key">当前状态：</span>
-            <span>
-              尚未绑定动态 Token，请完成下方 OAuth 授权
-              <template v-if="authStatus?.hasFallbackRefreshToken">
-                （已配置兜底 Refresh Token）
-              </template>
-            </span>
+            <span>尚未绑定动态 Token，请完成下方 OAuth 授权</span>
           </div>
-          <VButton
-            v-if="authStatus?.hasFallbackRefreshToken"
-            type="default"
-            size="sm"
-            class="shrink-btn"
-            :disabled="!canTestConnection"
-            :loading="testingConnection"
-            @click="handleTestConnection(false)"
-          >
-            测试连接
-          </VButton>
         </div>
 
         <!-- 连通性测试结果 -->
@@ -796,42 +740,6 @@ onMounted(() => {
   color: #1f2937;
   font-size: 12px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-}
-
-.advanced-block {
-  padding-top: 2px;
-}
-
-.advanced-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 0;
-  border: none;
-  background: transparent;
-  font-size: 13px;
-  font-weight: 500;
-  color: #4b5563;
-  cursor: pointer;
-  transition: color 0.15s ease;
-
-  &:hover {
-    color: #111827;
-  }
-}
-
-.toggle-icon {
-  width: 15px;
-  height: 15px;
-  color: #6b7280;
-}
-
-.advanced-body {
-  margin-top: 10px;
-  padding: 12px 14px;
-  background: #f9fafb;
-  border: 1px solid #e5e7eb;
-  border-radius: 6px;
 }
 
 .form-actions {

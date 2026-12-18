@@ -8,11 +8,11 @@ import java.util.regex.Pattern;
 public final class SecretMasker {
 
     private static final Pattern QUERY_SECRET_PATTERN = Pattern.compile(
-        "(?i)(access_token|refresh_token|client_secret|secret_key|secretKey|fallbackRefreshToken|token|password)=([^&\\s\"']+)"
+        "(?i)(access_token|refresh_token|client_secret|secret_key|secretKey|token|password)=([^&\\s\"']+)"
     );
 
     private static final Pattern JSON_SECRET_PATTERN = Pattern.compile(
-        "(?i)\"(access_token|refresh_token|client_secret|secret_key|secretKey|fallbackRefreshToken)\"\\s*:\\s*\"([^\"]+)\""
+        "(?i)\"(access_token|refresh_token|client_secret|secret_key|secretKey)\"\\s*:\\s*\"([^\"]+)\""
     );
 
     private SecretMasker() {

@@ -11,14 +11,13 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
-import run.halo.app.extension.ConfigMap;
 import run.halo.app.extension.Metadata;
 import run.halo.app.extension.ReactiveExtensionClient;
 import run.halo.app.extension.Secret;
 
 /**
  * 将百度网盘配置独立保存在 Halo Secret 中，与基本设置 ConfigMap 隔离。
- * 这样既避免 SecretKey / 兜底 refresh_token 以明文留在普通配置里，也防止保存基本设置时误覆盖云存储配置。
+ * 既避免 SecretKey 明文暴露在普通配置中，也防止保存基本设置时误覆盖云存储配置。
  */
 @Slf4j
 @Service
@@ -26,13 +25,11 @@ import run.halo.app.extension.Secret;
 public class BaiduNetdiskConfigService {
 
     public static final String CONFIG_SECRET_NAME = "halo-plugin-auto-backup-baidu-config";
-    public static final String LEGACY_CONFIGMAP_NAME = "halo-plugin-auto-backup-configmap";
     private static final String KEY_CONFIG_JSON = "config";
 
     private final ReactiveExtensionClient client;
     private final ObjectMapper objectMapper = new ObjectMapper()
         .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
-
 
     public record MaskedBaiduConfig(
         boolean enabled,
@@ -43,9 +40,7 @@ public class BaiduNetdiskConfigService {
         String remoteDir,
         String retentionMode,
         int retentionCount,
-        int retentionDays,
-        boolean hasFallbackRefreshToken,
-        String maskedFallbackRefreshToken
+        int retentionDays
     ) {
     }
 
@@ -61,16 +56,13 @@ public class BaiduNetdiskConfigService {
         String remoteDir,
         String retentionMode,
         Integer retentionCount,
-        Integer retentionDays,
-        String fallbackRefreshToken,
-        Boolean clearFallbackRefreshToken
+        Integer retentionDays
     ) {
     }
 
     public Mono<BaiduNetdiskConfig> getConfig() {
         return client.fetch(Secret.class, CONFIG_SECRET_NAME)
             .mapNotNull(this::parseFromSecret)
-            .switchIfEmpty(Mono.defer(this::loadLegacyConfigFromConfigMap))
             .defaultIfEmpty(new BaiduNetdiskConfig());
     }
 
@@ -124,12 +116,6 @@ public class BaiduNetdiskConfigService {
         return deserializeConfig(json);
     }
 
-    private Mono<BaiduNetdiskConfig> loadLegacyConfigFromConfigMap() {
-        return client.fetch(ConfigMap.class, LEGACY_CONFIGMAP_NAME)
-            .mapNotNull(cm -> cm.getData() != null
-                ? deserializeConfig(cm.getData().get(BaiduNetdiskConfig.SETTINGS_GROUP)) : null);
-    }
-
     private BaiduNetdiskConfig deserializeConfig(String json) {
         if (json == null || json.isBlank()) {
             return null;
@@ -168,22 +154,11 @@ public class BaiduNetdiskConfigService {
             target.setSecretKey(existing.getSecretKey() != null ? existing.getSecretKey() : "");
         }
 
-        if (Boolean.TRUE.equals(req.clearFallbackRefreshToken())) {
-            target.setFallbackRefreshToken("");
-        } else if (req.fallbackRefreshToken() != null && !req.fallbackRefreshToken().isBlank()) {
-            target.setFallbackRefreshToken(req.fallbackRefreshToken().trim());
-        } else {
-            target.setFallbackRefreshToken(existing.getFallbackRefreshToken() != null
-                ? existing.getFallbackRefreshToken() : "");
-        }
-
         return target;
     }
 
     private MaskedBaiduConfig toMasked(BaiduNetdiskConfig cfg) {
         boolean hasSecret = cfg.getSecretKey() != null && !cfg.getSecretKey().isBlank();
-        boolean hasFallback = cfg.getFallbackRefreshToken() != null
-            && !cfg.getFallbackRefreshToken().isBlank();
         return new MaskedBaiduConfig(
             cfg.isEnabled(),
             cfg.getAppKey() != null ? cfg.getAppKey() : "",
@@ -195,9 +170,7 @@ public class BaiduNetdiskConfigService {
             cfg.getRetentionCount() != null && cfg.getRetentionCount() > 0
                 ? cfg.getRetentionCount() : 5,
             cfg.getRetentionDays() != null && cfg.getRetentionDays() > 0
-                ? cfg.getRetentionDays() : 30,
-            hasFallback,
-            hasFallback ? SecretMasker.mask(cfg.getFallbackRefreshToken()) : ""
+                ? cfg.getRetentionDays() : 30
         );
     }
 

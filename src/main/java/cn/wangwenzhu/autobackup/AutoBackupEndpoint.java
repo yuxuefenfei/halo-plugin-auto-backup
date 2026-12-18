@@ -4,17 +4,11 @@ import cn.wangwenzhu.autobackup.log.BackupUploadLog;
 import cn.wangwenzhu.autobackup.log.UploadLogService;
 import cn.wangwenzhu.autobackup.log.UploadStatus;
 import cn.wangwenzhu.autobackup.storage.BackupUploadOrchestrator;
-import cn.wangwenzhu.autobackup.storage.ConnectionTestResult;
 import cn.wangwenzhu.autobackup.storage.SecretMasker;
 import cn.wangwenzhu.autobackup.storage.StorageChannelType;
 import cn.wangwenzhu.autobackup.storage.StorageException;
 import cn.wangwenzhu.autobackup.storage.UploadProgress;
 import cn.wangwenzhu.autobackup.storage.UploadProgressHub;
-import org.springframework.http.MediaType;
-import org.springframework.http.codec.ServerSentEvent;
-import cn.wangwenzhu.autobackup.storage.baidu.BaiduNetdiskConfigService;
-import cn.wangwenzhu.autobackup.storage.baidu.BaiduNetdiskStorageProvider;
-import cn.wangwenzhu.autobackup.storage.baidu.BaiduOAuthService;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +18,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springdoc.core.fn.builders.apiresponse.Builder;
 import org.springdoc.webflux.core.fn.SpringdocRouteBuilder;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.server.RouterFunction;
 import org.springframework.web.reactive.function.server.ServerRequest;
@@ -43,17 +39,10 @@ public class AutoBackupEndpoint implements CustomEndpoint {
     private static final String API_TAG = "AutoBackupV1alpha1Console";
 
     private final BaseConfigService baseConfigService;
-    private final BaiduNetdiskConfigService baiduConfigService;
-    private final BaiduOAuthService baiduOAuthService;
-    private final BaiduNetdiskStorageProvider baiduStorageProvider;
     private final UploadLogService uploadLogService;
     private final BackupUploadOrchestrator orchestrator;
     private final UploadProgressHub progressHub;
     private final AutoBackupTask autoBackupTask;
-
-
-    public record AuthCodeRequest(String code) {
-    }
 
     public record UploadLogItemVo(
         String name,
@@ -96,41 +85,6 @@ public class AutoBackupEndpoint implements CustomEndpoint {
                     .description("Update base auto-backup settings and reschedule task")
                     .tag(API_TAG)
                     .response(Builder.responseBuilder().implementation(AutoBackupConfig.class)))
-            .GET("/baidu-netdisk/config", this::getBaiduConfig,
-                builder -> builder.operationId("getBaiduNetdiskConfig")
-                    .description("Get masked Baidu Netdisk configuration")
-                    .tag(API_TAG)
-                    .response(Builder.responseBuilder()
-                        .implementation(BaiduNetdiskConfigService.MaskedBaiduConfig.class)))
-            .PUT("/baidu-netdisk/config", this::updateBaiduConfig,
-                builder -> builder.operationId("updateBaiduNetdiskConfig")
-                    .description("Update Baidu Netdisk configuration")
-                    .tag(API_TAG)
-                    .response(Builder.responseBuilder()
-                        .implementation(BaiduNetdiskConfigService.MaskedBaiduConfig.class)))
-            .GET("/baidu-netdisk/auth-url", this::getBaiduAuthUrl,
-                builder -> builder.operationId("getBaiduNetdiskAuthUrl")
-                    .description("Generate Baidu Netdisk OAuth oob authorization URL")
-                    .tag(API_TAG)
-                    .response(Builder.responseBuilder().implementation(Map.class)))
-            .POST("/baidu-netdisk/auth-code", this::exchangeBaiduAuthCode,
-                builder -> builder.operationId("exchangeBaiduNetdiskAuthCode")
-                    .description("Exchange Baidu Netdisk OAuth authorization code for token")
-                    .tag(API_TAG)
-                    .response(Builder.responseBuilder()
-                        .implementation(BaiduOAuthService.AuthStatus.class)))
-            .GET("/baidu-netdisk/auth-status", this::getBaiduAuthStatus,
-                builder -> builder.operationId("getBaiduNetdiskAuthStatus")
-                    .description("Get masked Baidu Netdisk authorization status")
-                    .tag(API_TAG)
-                    .response(Builder.responseBuilder()
-                        .implementation(BaiduOAuthService.AuthStatus.class)))
-            .POST("/baidu-netdisk/test-connection", this::testBaiduConnection,
-                builder -> builder.operationId("testBaiduNetdiskConnection")
-                    .description("Test Baidu Netdisk connectivity and remote directory access")
-                    .tag(API_TAG)
-                    .response(Builder.responseBuilder()
-                        .implementation(ConnectionTestResult.class)))
             .GET("/upload-logs", this::listUploadLogs,
                 builder -> builder.operationId("listBackupUploadLogs")
                     .description("List cloud backup upload logs with pagination and filters")
@@ -179,46 +133,6 @@ public class AutoBackupEndpoint implements CustomEndpoint {
             .onErrorResume(this::handleError);
     }
 
-    private Mono<ServerResponse> getBaiduConfig(ServerRequest request) {
-        return baiduConfigService.getMaskedConfig()
-            .flatMap(cfg -> ServerResponse.ok().bodyValue(cfg))
-            .onErrorResume(this::handleError);
-    }
-
-    private Mono<ServerResponse> updateBaiduConfig(ServerRequest request) {
-        return request.bodyToMono(BaiduNetdiskConfigService.UpdateBaiduConfigRequest.class)
-            .flatMap(baiduConfigService::updateConfig)
-            .flatMap(cfg -> ServerResponse.ok().bodyValue(cfg))
-            .onErrorResume(this::handleError);
-    }
-
-    private Mono<ServerResponse> getBaiduAuthUrl(ServerRequest request) {
-        String appKeyOverride = request.queryParam("appKey").orElse(null);
-        return baiduOAuthService.buildAuthorizeUrl(appKeyOverride)
-            .flatMap(url -> ServerResponse.ok().bodyValue(Map.of("authorizeUrl", url)))
-            .onErrorResume(this::handleError);
-    }
-
-    private Mono<ServerResponse> exchangeBaiduAuthCode(ServerRequest request) {
-        return request.bodyToMono(AuthCodeRequest.class)
-            .flatMap(body -> baiduOAuthService.exchangeAuthorizationCode(
-                body != null ? body.code() : null))
-            .flatMap(status -> ServerResponse.ok().bodyValue(status))
-            .onErrorResume(this::handleError);
-    }
-
-    private Mono<ServerResponse> getBaiduAuthStatus(ServerRequest request) {
-        return baiduOAuthService.getAuthStatus()
-            .flatMap(status -> ServerResponse.ok().bodyValue(status))
-            .onErrorResume(this::handleError);
-    }
-
-    private Mono<ServerResponse> testBaiduConnection(ServerRequest request) {
-        return baiduStorageProvider.testConnection()
-            .flatMap(result -> ServerResponse.ok().bodyValue(result))
-            .onErrorResume(this::handleError);
-    }
-
     private Mono<ServerResponse> streamUploadEvents(ServerRequest request) {
         return ServerResponse.ok()
             .contentType(MediaType.TEXT_EVENT_STREAM)
@@ -247,7 +161,7 @@ public class AutoBackupEndpoint implements CustomEndpoint {
 
     private Mono<ServerResponse> retryUploadLog(ServerRequest request) {
         String logName = request.pathVariable("name");
-        return orchestrator.retryUploadAsync(logName)
+        return orchestrator.retryUpload(logName)
             .flatMap(logRecord -> Mono.fromCallable(() -> toLogVo(logRecord))
                 .subscribeOn(Schedulers.boundedElastic()))
             .flatMap(vo -> ServerResponse.accepted().bodyValue(vo))

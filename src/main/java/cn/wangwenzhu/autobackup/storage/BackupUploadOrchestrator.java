@@ -10,8 +10,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -46,7 +49,7 @@ public class BackupUploadOrchestrator {
     public static final Duration DEFAULT_INITIAL_BACKOFF = Duration.ofSeconds(2);
     public static final int DEFAULT_MAX_TOKEN_REFRESH_RETRIES = 1;
 
-    private final List<BackupStorageProvider> providers;
+    private final Map<StorageChannelType, BackupStorageProvider> providersByChannel;
     private final UploadLogService uploadLogService;
     private final BackupRootGetter backupRootGetter;
     private final Supplier<Mono<Integer>> maxLogCountSupplier;
@@ -76,21 +79,9 @@ public class BackupUploadOrchestrator {
         Supplier<Mono<Integer>> maxLogCountSupplier,
         int maxRetries,
         Duration initialBackoff,
-        int maxTokenRefreshRetries) {
-        this(providers, uploadLogService, backupRootGetter, maxLogCountSupplier,
-            maxRetries, initialBackoff, maxTokenRefreshRetries, new UploadProgressHub());
-    }
-
-    public BackupUploadOrchestrator(
-        List<BackupStorageProvider> providers,
-        UploadLogService uploadLogService,
-        BackupRootGetter backupRootGetter,
-        Supplier<Mono<Integer>> maxLogCountSupplier,
-        int maxRetries,
-        Duration initialBackoff,
         int maxTokenRefreshRetries,
         UploadProgressHub progressHub) {
-        this.providers = providers != null ? providers : List.of();
+        this.providersByChannel = indexProviders(providers);
         this.uploadLogService = uploadLogService;
         this.backupRootGetter = backupRootGetter;
         this.maxLogCountSupplier = maxLogCountSupplier;
@@ -98,6 +89,33 @@ public class BackupUploadOrchestrator {
         this.initialBackoff = initialBackoff != null ? initialBackoff : DEFAULT_INITIAL_BACKOFF;
         this.maxTokenRefreshRetries = Math.max(0, maxTokenRefreshRetries);
         this.progressHub = progressHub != null ? progressHub : new UploadProgressHub();
+    }
+
+    private static Map<StorageChannelType, BackupStorageProvider> indexProviders(
+        List<BackupStorageProvider> providers) {
+        if (providers == null || providers.isEmpty()) {
+            return Map.of();
+        }
+        Map<StorageChannelType, BackupStorageProvider> map = new LinkedHashMap<>();
+        for (BackupStorageProvider provider : providers) {
+            if (provider == null) {
+                continue;
+            }
+            StorageChannelType channel = provider.channelType();
+            if (channel == null) {
+                throw new IllegalStateException(
+                    "BackupStorageProvider returned null channelType: "
+                        + provider.getClass().getName());
+            }
+            BackupStorageProvider existing = map.putIfAbsent(channel, provider);
+            if (existing != null) {
+                throw new IllegalStateException(
+                    "Duplicate BackupStorageProvider registered for channel " + channel
+                        + ": " + existing.getClass().getName()
+                        + " and " + provider.getClass().getName());
+            }
+        }
+        return Collections.unmodifiableMap(map);
     }
 
     /**
@@ -117,7 +135,7 @@ public class BackupUploadOrchestrator {
         Path localFile = resolveLocalBackupPath(filename);
         String batchId = "batch-" + UUID.randomUUID().toString().substring(0, 8);
 
-        return Flux.fromIterable(providers)
+        return Flux.fromIterable(providersByChannel.values())
             .filterWhen(provider -> provider.isEnabled()
                 .onErrorResume(err -> {
                     log.warn("Failed to check enabled state for channel {}: {}",
@@ -159,7 +177,7 @@ public class BackupUploadOrchestrator {
      * 同步完成状态、本地文件与并发互斥校验，立即落库并返回 UPLOADING 记录，
      * 实际分片上传在后台异步执行，避免前端阻塞或反代超时。
      */
-    public Mono<BackupUploadLog> retryUploadAsync(String logName) {
+    public Mono<BackupUploadLog> retryUpload(String logName) {
         return prepareRetry(logName)
             .flatMap(ctx -> {
                 Instant startedAt = Instant.now();
@@ -197,18 +215,6 @@ public class BackupUploadOrchestrator {
             });
     }
 
-    /**
-     * 对单条 FAILED 记录发起同步重传（保留供测试或同步调用场景使用）。
-     */
-    public Mono<BackupUploadLog> retryUpload(String logName) {
-        return prepareRetry(logName)
-            .flatMap(ctx -> uploadToSingleChannel(
-                    ctx.retryBatchId(), ctx.backupName(), ctx.backupFilename(),
-                    ctx.localFile(), ctx.provider())
-                .flatMap(result -> trimLogsFromSettings().thenReturn(result))
-                .doFinally(sig -> inFlightKeys.remove(ctx.inFlightKey())));
-    }
-
     private Mono<RetryContext> prepareRetry(String logName) {
         return uploadLogService.findByName(logName)
             .switchIfEmpty(Mono.error(
@@ -230,10 +236,7 @@ public class BackupUploadOrchestrator {
                                 "对应本地备份文件已被清理或不存在，无法重新上传: "
                                     + spec.getBackupFilename()));
                         }
-                        BackupStorageProvider provider = providers.stream()
-                            .filter(p -> p.channelType() == spec.getChannel())
-                            .findFirst()
-                            .orElse(null);
+                        BackupStorageProvider provider = providersByChannel.get(spec.getChannel());
                         if (provider == null) {
                             return Mono.error(StorageException.nonRetryable(
                                 "PROVIDER_NOT_FOUND",
@@ -406,12 +409,9 @@ public class BackupUploadOrchestrator {
         int transientAttempt,
         int tokenRefreshAttempt) {
 
-        Mono<StorageUploadResult> uploadMono = provider.uploadFile(
+        UploadRequest request = new UploadRequest(
             localFile, remoteFilename, progress -> progressHub.publishProgress(logName, progress));
-        if (uploadMono == null) {
-            uploadMono = provider.uploadFile(localFile, remoteFilename);
-        }
-        return uploadMono
+        return provider.upload(request)
             .onErrorResume(err -> {
                 if (err instanceof StorageException se && se.isTokenExpired()
                     && tokenRefreshAttempt < maxTokenRefreshRetries) {
@@ -454,7 +454,7 @@ public class BackupUploadOrchestrator {
                 if (policy.mode() == null || policy.mode() == RetentionPolicy.RetentionMode.NONE) {
                     return Mono.just(0);
                 }
-                return provider.listBackupFiles()
+                return provider.listFiles()
                     .flatMap(files -> {
                         List<RemoteBackupFile> matchedBackups = files.stream()
                             .filter(f -> f != null && f.name() != null
@@ -486,7 +486,7 @@ public class BackupUploadOrchestrator {
                         }
 
                         return Flux.fromIterable(toDelete)
-                            .concatMap(file -> provider.deleteRemoteFile(file.path())
+                            .concatMap(file -> provider.deleteFile(file.path())
                                 .thenReturn(1)
                                 .onErrorResume(err -> {
                                     log.warn("Failed to delete old remote backup {} on {}: {}",

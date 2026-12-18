@@ -63,7 +63,6 @@ public class BaiduOAuthService {
         boolean authorized,
         Instant expiresAt,
         Instant updatedAt,
-        boolean hasFallbackRefreshToken,
         String maskedAccessToken
     ) {
     }
@@ -104,19 +103,18 @@ public class BaiduOAuthService {
 
                 return requestTokenEndpoint(uri)
                     .flatMap(tokenStore::save)
-                    .map(state -> toAuthStatus(state, config));
+                    .map(this::toAuthStatus);
             });
     }
 
     public Mono<AuthStatus> getAuthStatus() {
-        return resolveConfig()
-            .flatMap(config -> tokenStore.load()
-                .map(state -> toAuthStatus(state, config))
-                .defaultIfEmpty(toAuthStatus(null, config)));
+        return tokenStore.load()
+            .map(this::toAuthStatus)
+            .defaultIfEmpty(toAuthStatus(null));
     }
 
     /**
-     * 返回当前可用的 access_token；若已缺失或距离过期不足 REFRESH_AHEAD_WINDOW，则提前触发续期（优先用托管 refresh_token，其次用兜底项）。
+     * 返回当前可用的 access_token；若已缺失或距离过期不足 REFRESH_AHEAD_WINDOW，则提前触发续期。
      */
     public Mono<String> getValidAccessToken() {
         return tokenStore.load()
@@ -155,18 +153,12 @@ public class BaiduOAuthService {
             .flatMap(config -> {
                 validateAppCredentials(config);
                 return tokenStore.load()
-                    .map(state -> {
-                        if (state.refreshToken() != null && !state.refreshToken().isBlank()) {
-                            return state.refreshToken();
-                        }
-                        return config.getFallbackRefreshToken();
-                    })
-                    .defaultIfEmpty(config.getFallbackRefreshToken() != null
-                        ? config.getFallbackRefreshToken() : "")
+                    .map(state -> state.refreshToken() != null ? state.refreshToken() : "")
+                    .defaultIfEmpty("")
                     .flatMap(refreshToken -> {
-                        if (refreshToken == null || refreshToken.isBlank()) {
+                        if (refreshToken.isBlank()) {
                             return Mono.error(StorageException.nonRetryable("BAIDU_NOT_AUTHORIZED",
-                                "百度网盘尚未完成 OAuth 授权，且未配置兜底 refresh_token"));
+                                "百度网盘尚未完成 OAuth 授权，请先在控制台完成授权绑定"));
                         }
                         String uri = UriComponentsBuilder
                             .fromUriString(openApiBaseUrl + "/oauth/2.0/token")
@@ -265,17 +257,14 @@ public class BaiduOAuthService {
         }
     }
 
-    private AuthStatus toAuthStatus(BaiduTokenState state, BaiduNetdiskConfig config) {
-        boolean hasFallback = config.getFallbackRefreshToken() != null
-            && !config.getFallbackRefreshToken().isBlank();
+    private AuthStatus toAuthStatus(BaiduTokenState state) {
         if (state == null || state.accessToken() == null || state.accessToken().isBlank()) {
-            return new AuthStatus(false, null, null, hasFallback, "");
+            return new AuthStatus(false, null, null, "");
         }
         return new AuthStatus(
             true,
             state.expiresAt(),
             state.updatedAt(),
-            hasFallback,
             SecretMasker.mask(state.accessToken())
         );
     }

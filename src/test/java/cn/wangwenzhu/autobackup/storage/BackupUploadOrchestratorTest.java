@@ -1,6 +1,7 @@
 package cn.wangwenzhu.autobackup.storage;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -106,13 +107,13 @@ class BackupUploadOrchestratorTest {
         when(failingProvider.channelType()).thenReturn(StorageChannelType.BAIDU_NETDISK);
         when(failingProvider.isEnabled()).thenReturn(Mono.just(true));
         when(failingProvider.maxFileSizeBytes()).thenReturn(4L * 1024 * 1024 * 1024);
-        when(failingProvider.uploadFile(any(), anyString()))
+        when(failingProvider.upload(any(UploadRequest.class)))
             .thenReturn(Mono.error(StorageException.retryable(
                 "BAIDU_31034", "rate limit hit access_token=secret123", null)));
 
         BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
             List.of(failingProvider), uploadLogService, backupRootGetter, maxLogCountSupplier,
-            3, Duration.ofMillis(5), 1);
+            3, Duration.ofMillis(5), 1, new UploadProgressHub());
 
         List<BackupUploadLog> results = orchestrator.uploadBackup(
             completedBackup("backup-1", file.getFileName().toString())).block();
@@ -124,8 +125,8 @@ class BackupUploadOrchestratorTest {
         assertThat(logRecord.getSpec().getErrorCode()).isEqualTo("BAIDU_31034");
         assertThat(logRecord.getSpec().getErrorMessage()).doesNotContain("secret123");
         // Verify remote cleanup is NEVER invoked on failure
-        verify(failingProvider, never()).listBackupFiles();
-        verify(failingProvider, never()).deleteRemoteFile(anyString());
+        verify(failingProvider, never()).listFiles();
+        verify(failingProvider, never()).deleteFile(anyString());
     }
 
     @Test
@@ -140,7 +141,7 @@ class BackupUploadOrchestratorTest {
         when(provider.maxFileSizeBytes()).thenReturn(4L * 1024 * 1024 * 1024);
         when(provider.getRetentionPolicy()).thenReturn(Mono.just(RetentionPolicy.none()));
         when(provider.refreshCredentials()).thenReturn(Mono.empty());
-        when(provider.uploadFile(any(), anyString())).thenAnswer(inv -> {
+        when(provider.upload(any(UploadRequest.class))).thenAnswer(inv -> {
             if (calls.getAndIncrement() == 0) {
                 return Mono.error(StorageException.tokenExpired("BAIDU_111", "token expired"));
             }
@@ -149,7 +150,7 @@ class BackupUploadOrchestratorTest {
 
         BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
             List.of(provider), uploadLogService, backupRootGetter, maxLogCountSupplier,
-            3, Duration.ofMillis(5), 1);
+            3, Duration.ofMillis(5), 1, new UploadProgressHub());
 
         List<BackupUploadLog> results = orchestrator.uploadBackup(
             completedBackup("backup-2", file.getFileName().toString())).block();
@@ -181,15 +182,15 @@ class BackupUploadOrchestratorTest {
         when(provider.channelType()).thenReturn(StorageChannelType.BAIDU_NETDISK);
         when(provider.isEnabled()).thenReturn(Mono.just(true));
         when(provider.maxFileSizeBytes()).thenReturn(4L * 1024 * 1024 * 1024);
-        when(provider.uploadFile(any(), anyString()))
+        when(provider.upload(any(UploadRequest.class)))
             .thenReturn(Mono.just(new StorageUploadResult("/apps/demo/halo-backup-newest.zip", 11L)));
         when(provider.getRetentionPolicy()).thenReturn(Mono.just(RetentionPolicy.byCount(1)));
-        when(provider.listBackupFiles()).thenReturn(Mono.just(remoteFiles));
-        when(provider.deleteRemoteFile(anyString())).thenReturn(Mono.empty());
+        when(provider.listFiles()).thenReturn(Mono.just(remoteFiles));
+        when(provider.deleteFile(anyString())).thenReturn(Mono.empty());
 
         BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
             List.of(provider), uploadLogService, backupRootGetter, maxLogCountSupplier,
-            3, Duration.ofMillis(5), 1);
+            3, Duration.ofMillis(5), 1, new UploadProgressHub());
 
         List<BackupUploadLog> results = orchestrator.uploadBackup(
             completedBackup("backup-3", file.getFileName().toString())).block();
@@ -198,42 +199,25 @@ class BackupUploadOrchestratorTest {
         assertThat(results.get(0).getSpec().getStatus()).isEqualTo(UploadStatus.SUCCESS);
         assertThat(results.get(0).getSpec().getCleanedRemoteCount()).isEqualTo(2);
 
-        verify(provider).deleteRemoteFile("/apps/demo/halo-backup-old-1.zip");
-        verify(provider).deleteRemoteFile("/apps/demo/halo-backup-old-2.zip");
-        verify(provider, never()).deleteRemoteFile("/apps/demo/halo-backup-newest.zip");
-        verify(provider, never()).deleteRemoteFile("/apps/demo/personal-notes.zip");
+        verify(provider).deleteFile("/apps/demo/halo-backup-old-1.zip");
+        verify(provider).deleteFile("/apps/demo/halo-backup-old-2.zip");
+        verify(provider, never()).deleteFile("/apps/demo/halo-backup-newest.zip");
+        verify(provider, never()).deleteFile("/apps/demo/personal-notes.zip");
     }
 
     @Test
-    void multiChannelDispatch_isolatesFailureInOneChannelFromAnother() throws Exception {
-        Path file = backupRoot.resolve("halo-backup-multi.zip");
-        Files.writeString(file, "backup-data");
+    void duplicateChannelRegistration_failsFastInConstructor() {
+        BackupStorageProvider first = mock(BackupStorageProvider.class);
+        when(first.channelType()).thenReturn(StorageChannelType.BAIDU_NETDISK);
 
-        BackupStorageProvider failingProvider = mock(BackupStorageProvider.class);
-        when(failingProvider.channelType()).thenReturn(StorageChannelType.BAIDU_NETDISK);
-        when(failingProvider.isEnabled()).thenReturn(Mono.just(true));
-        when(failingProvider.maxFileSizeBytes()).thenReturn(4L * 1024 * 1024 * 1024);
-        when(failingProvider.uploadFile(any(), anyString()))
-            .thenReturn(Mono.error(StorageException.nonRetryable("ERR_A", "channel A failed")));
+        BackupStorageProvider duplicate = mock(BackupStorageProvider.class);
+        when(duplicate.channelType()).thenReturn(StorageChannelType.BAIDU_NETDISK);
 
-        BackupStorageProvider healthyProvider = mock(BackupStorageProvider.class);
-        when(healthyProvider.channelType()).thenReturn(StorageChannelType.BAIDU_NETDISK);
-        when(healthyProvider.isEnabled()).thenReturn(Mono.just(true));
-        when(healthyProvider.maxFileSizeBytes()).thenReturn(4L * 1024 * 1024 * 1024);
-        when(healthyProvider.getRetentionPolicy()).thenReturn(Mono.just(RetentionPolicy.none()));
-        when(healthyProvider.uploadFile(any(), anyString()))
-            .thenReturn(Mono.just(new StorageUploadResult("/apps/demo/halo-backup-multi.zip", 11L)));
-
-        BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
-            List.of(failingProvider, healthyProvider), uploadLogService, backupRootGetter,
-            maxLogCountSupplier, 0, Duration.ofMillis(5), 0);
-
-        List<BackupUploadLog> results = orchestrator.uploadBackup(
-            completedBackup("backup-4", file.getFileName().toString())).block();
-
-        assertThat(results).hasSize(2);
-        assertThat(results.stream().map(r -> r.getSpec().getStatus()))
-            .containsExactlyInAnyOrder(UploadStatus.FAILED, UploadStatus.SUCCESS);
+        assertThatThrownBy(() -> new BackupUploadOrchestrator(
+            List.of(first, duplicate), uploadLogService, backupRootGetter,
+            maxLogCountSupplier, 0, Duration.ofMillis(5), 0, new UploadProgressHub()))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("Duplicate BackupStorageProvider");
     }
 
     @Test
@@ -250,7 +234,7 @@ class BackupUploadOrchestratorTest {
 
         BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
             List.of(), uploadLogService, backupRootGetter, maxLogCountSupplier,
-            3, Duration.ofMillis(5), 1);
+            3, Duration.ofMillis(5), 1, new UploadProgressHub());
 
         StepVerifier.create(orchestrator.retryUpload("log-missing-file"))
             .expectErrorSatisfies(err -> {
@@ -262,7 +246,7 @@ class BackupUploadOrchestratorTest {
     }
 
     @Test
-    void retryUploadAsync_returnsUploadingImmediatelyAndRejectsConcurrentDuplicate() throws Exception {
+    void retryUpload_returnsUploadingImmediatelyAndRejectsConcurrentDuplicate() throws Exception {
         Path file = backupRoot.resolve("halo-backup-async.zip");
         Files.writeString(file, "backup-data");
 
@@ -280,20 +264,20 @@ class BackupUploadOrchestratorTest {
         when(slowProvider.channelType()).thenReturn(StorageChannelType.BAIDU_NETDISK);
         when(slowProvider.maxFileSizeBytes()).thenReturn(4L * 1024 * 1024 * 1024);
         when(slowProvider.getRetentionPolicy()).thenReturn(Mono.just(RetentionPolicy.none()));
-        when(slowProvider.uploadFile(any(), anyString()))
+        when(slowProvider.upload(any(UploadRequest.class)))
             .thenReturn(Mono.delay(Duration.ofMillis(200))
                 .thenReturn(new StorageUploadResult("/apps/demo/halo-backup-async.zip", 11L)));
 
         BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
             List.of(slowProvider), uploadLogService, backupRootGetter, maxLogCountSupplier,
-            0, Duration.ofMillis(5), 0);
+            0, Duration.ofMillis(5), 0, new UploadProgressHub());
 
-        BackupUploadLog accepted = orchestrator.retryUploadAsync("log-failed-async").block();
+        BackupUploadLog accepted = orchestrator.retryUpload("log-failed-async").block();
         assertThat(accepted).isNotNull();
         assertThat(accepted.getSpec().getStatus()).isEqualTo(UploadStatus.UPLOADING);
 
         // Second immediate retry on the same backup/channel must be rejected
-        StepVerifier.create(orchestrator.retryUploadAsync("log-failed-async"))
+        StepVerifier.create(orchestrator.retryUpload("log-failed-async"))
             .expectErrorSatisfies(err -> {
                 assertThat(err).isInstanceOf(StorageException.class);
                 assertThat(((StorageException) err).getErrorCode())

@@ -93,7 +93,7 @@ public class BackupUploadReconciler implements Reconciler<Reconciler.Request> {
                 failPendingLogsAsync(backupName, "BACKUP_PACK_TIMEOUT", timeoutMsg);
                 return Result.doNotRetry();
             }
-            return new Result(true, POLL_INTERVAL);
+            return Result.requeue(POLL_INTERVAL);
         }
 
         markDispatched(backup, annotations);

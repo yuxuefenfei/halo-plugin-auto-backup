@@ -63,6 +63,14 @@ public class BaiduNetdiskConfig {
         }
         String trimmed = value.trim().replace("\\", "/");
         trimmed = trimmed.replaceAll("/+", "/");
-        return trimmed.replaceAll("^/+|/+$", "");
+        String cleaned = trimmed.replaceAll("^/+|/+$", "");
+        if (!cleaned.isEmpty()) {
+            for (String segment : cleaned.split("/")) {
+                if ("..".equals(segment)) {
+                    throw new IllegalArgumentException("远端目录不能包含 '..' 路径段");
+                }
+            }
+        }
+        return cleaned;
     }
 }

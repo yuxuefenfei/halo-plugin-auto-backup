@@ -459,7 +459,7 @@ public class BackupUploadOrchestrator {
                     long safeSize = Math.max(fileSize, 0L);
 
                     if (fileSize < 0) {
-                        return markFailedWithFileMeta(logName, backupFilename, safeSize,
+                        return markFailed(logName, backupFilename, safeSize,
                             startedAt, retryCounter.get(),
                             StorageException.nonRetryable("LOCAL_FILE_NOT_FOUND",
                                 "本地备份文件不存在: " + backupFilename))
@@ -469,7 +469,7 @@ public class BackupUploadOrchestrator {
 
                     long maxSize = provider.maxFileSizeBytes();
                     if (fileSize > maxSize) {
-                        return markFailedWithFileMeta(logName, backupFilename, safeSize,
+                        return markFailed(logName, backupFilename, safeSize,
                             startedAt, retryCounter.get(),
                             StorageException.nonRetryable("FILE_TOO_LARGE",
                                 String.format("备份文件大小 (%d bytes) 超过 %s 单文件上限 (%d bytes)",
@@ -582,7 +582,12 @@ public class BackupUploadOrchestrator {
             });
     }
 
-    private Mono<BackupUploadLog> markFailedWithFileMeta(String logName, String backupFilename,
+    private Mono<BackupUploadLog> markFailed(String logName, Instant startedAt, int retries,
+        Throwable err) {
+        return markFailed(logName, null, -1L, startedAt, retries, err);
+    }
+
+    private Mono<BackupUploadLog> markFailed(String logName, String backupFilename,
         long fileSize, Instant startedAt, int retries, Throwable err) {
         Instant finishedAt = Instant.now();
         long durationMs = Duration.between(startedAt, finishedAt).toMillis();
@@ -594,29 +599,12 @@ public class BackupUploadOrchestrator {
             logName, retries, errorCode, sanitizedMsg);
 
         return uploadLogService.updateLog(logName, spec -> {
-            spec.setBackupFilename(backupFilename);
-            spec.setFileSize(fileSize);
-            spec.setStatus(UploadStatus.FAILED);
-            spec.setRetryCount(retries);
-            spec.setFinishedAt(finishedAt);
-            spec.setDurationMs(durationMs);
-            spec.setErrorCode(errorCode);
-            spec.setErrorMessage(sanitizedMsg);
-        });
-    }
-
-    private Mono<BackupUploadLog> markFailed(String logName, Instant startedAt, int retries,
-        Throwable err) {
-        Instant finishedAt = Instant.now();
-        long durationMs = Duration.between(startedAt, finishedAt).toMillis();
-        String errorCode = extractErrorCode(err);
-        String sanitizedMsg = SecretMasker.sanitize(
-            err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName());
-
-        log.error("Cloud backup upload failed log={} retries={} errorCode={} message={}",
-            logName, retries, errorCode, sanitizedMsg);
-
-        return uploadLogService.updateLog(logName, spec -> {
+            if (backupFilename != null) {
+                spec.setBackupFilename(backupFilename);
+            }
+            if (fileSize >= 0) {
+                spec.setFileSize(fileSize);
+            }
             spec.setStatus(UploadStatus.FAILED);
             spec.setRetryCount(retries);
             spec.setFinishedAt(finishedAt);

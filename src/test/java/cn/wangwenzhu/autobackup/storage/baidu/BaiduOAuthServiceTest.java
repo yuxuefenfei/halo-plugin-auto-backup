@@ -135,4 +135,19 @@ class BaiduOAuthServiceTest {
             })
             .verify();
     }
+
+    @Test
+    void exchangeAuthorizationCode_encodesSpecialCharactersInQueryParams() throws Exception {
+        mockServer.enqueue(new MockResponse()
+            .addHeader("Content-Type", "application/json")
+            .setBody("{\"access_token\":\"at-special\",\"refresh_token\":\"rt-special\","
+                + "\"expires_in\":3600,\"scope\":\"basic,netdisk\"}"));
+
+        StepVerifier.create(oauthService.exchangeAuthorizationCode("code+a/b=c&d"))
+            .assertNext(status -> assertThat(status.authorized()).isTrue())
+            .verifyComplete();
+
+        var recorded = mockServer.takeRequest();
+        assertThat(recorded.getPath()).contains("code=code%2Ba%2Fb%3Dc%26d");
+    }
 }

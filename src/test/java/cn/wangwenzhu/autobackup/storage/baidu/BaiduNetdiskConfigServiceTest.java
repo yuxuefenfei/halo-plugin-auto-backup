@@ -1,6 +1,7 @@
 package cn.wangwenzhu.autobackup.storage.baidu;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -49,5 +50,16 @@ class BaiduNetdiskConfigServiceTest {
         assertThat(saved.enabled()).isFalse();
         assertThat(saved.remoteDir()).isEqualTo("halo-backups");
         assertThat(saved.hasSecretKey()).isFalse();
+    }
+
+    @Test
+    void shouldRejectParentDirectoryTraversalInRemoteDir() {
+        BaiduNetdiskConfig config = new BaiduNetdiskConfig();
+        config.setAppName("Halo");
+        config.setRemoteDir("backups/../../secret");
+
+        assertThatThrownBy(config::buildRemoteBaseDir)
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("..");
     }
 }

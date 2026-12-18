@@ -17,6 +17,7 @@ import {
   VSpace,
   VTag,
 } from "@halo-dev/components";
+import axios from "axios";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import {
   UPLOAD_EVENTS_URL,
@@ -293,6 +294,11 @@ async function handleTriggerNow() {
     syncPolling();
   } catch (err) {
     Toast.error(extractErrorMessage(err, "触发备份并上传失败"));
+    if (axios.isAxiosError(err) && err.response?.status === 409) {
+      page.value = 1;
+      selectedStatus.value = "";
+      await fetchLogs(true);
+    }
   } finally {
     triggering.value = false;
   }
@@ -685,7 +691,7 @@ onUnmounted(() => {
             （{{ formatDuration(activeLog.durationMs) }}）
           </span>
         </div>
-        <div class="detail-row">
+        <div v-if="activeLog.status === 'FAILED'" class="detail-row">
           <span class="detail-label">本地归档状态</span>
           <span>{{ localArchiveStatusText(activeLog) }}</span>
         </div>

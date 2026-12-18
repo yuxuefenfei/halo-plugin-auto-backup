@@ -397,6 +397,42 @@ class BackupUploadOrchestratorTest {
             .verify();
     }
 
+    @Test
+    void uploadBackup_createsLogWhenChannelEnabledDuringPacking() throws Exception {
+        Path file = backupRoot.resolve("20261218160713-backup-newly-enabled.zip");
+        Files.writeString(file, "zip-content-new");
+
+        BackupStorageProvider provider = mock(BackupStorageProvider.class);
+        when(provider.channelType()).thenReturn(StorageChannelType.BAIDU_NETDISK);
+        when(provider.isEnabled()).thenReturn(Mono.just(false));
+        when(provider.maxFileSizeBytes()).thenReturn(4L * 1024 * 1024 * 1024);
+        when(provider.getRetentionPolicy()).thenReturn(Mono.just(RetentionPolicy.none()));
+        when(provider.upload(any(UploadRequest.class)))
+            .thenReturn(Mono.just(new StorageUploadResult(
+                "/apps/demo/20261218160713-backup-newly-enabled.zip", 15L)));
+
+        BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
+            List.of(provider), uploadLogService, backupRootGetter, maxLogCountSupplier,
+            0, Duration.ofMillis(5), 0, new UploadProgressHub(), new RemoteBackupRetentionCleaner());
+
+        // Initially disabled while backup starts -> no PENDING log created
+        assertThat(orchestrator.preparePendingLogs("backup-newly-enabled").block()).isEmpty();
+        assertThat(logStore).isEmpty();
+
+        // Channel gets enabled before packing finishes
+        when(provider.isEnabled()).thenReturn(Mono.just(true));
+
+        List<BackupUploadLog> uploaded = orchestrator
+            .uploadBackup(completedBackup("backup-newly-enabled", file.getFileName().toString()))
+            .block();
+
+        assertThat(uploaded).hasSize(1);
+        assertThat(logStore).hasSize(1);
+        BackupUploadLog created = uploaded.get(0);
+        assertThat(created.getSpec().getStatus()).isEqualTo(UploadStatus.SUCCESS);
+        assertThat(created.getSpec().getBackupFilename()).isEqualTo(file.getFileName().toString());
+    }
+
     private static Backup completedBackup(String name, String filename) {
         Backup backup = new Backup();
         Metadata meta = new Metadata();

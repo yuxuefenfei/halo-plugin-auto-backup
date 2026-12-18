@@ -84,6 +84,30 @@ class UploadLogServiceTest {
         verify(client, times(0)).delete(middle);
     }
 
+    @Test
+    void trimLogsIfNeeded_skipsPendingAndUploadingRecords() {
+        BackupUploadLog newest = logWithName("log-1", Instant.now());
+        newest.getSpec().setStatus(UploadStatus.SUCCESS);
+        BackupUploadLog oldPending = logWithName("log-pending", Instant.now().minusSeconds(60));
+        oldPending.getSpec().setStatus(UploadStatus.PENDING);
+        BackupUploadLog oldUploading = logWithName("log-uploading", Instant.now().minusSeconds(120));
+        oldUploading.getSpec().setStatus(UploadStatus.UPLOADING);
+        BackupUploadLog oldFailed = logWithName("log-failed", Instant.now().minusSeconds(180));
+        oldFailed.getSpec().setStatus(UploadStatus.FAILED);
+
+        when(client.listAll(eq(BackupUploadLog.class), any(ListOptions.class), any(Sort.class)))
+            .thenReturn(Flux.just(newest, oldPending, oldUploading, oldFailed));
+        when(client.delete(any(BackupUploadLog.class))).thenReturn(Mono.empty());
+
+        StepVerifier.create(service.trimLogsIfNeeded(1))
+            .expectNext(1)
+            .verifyComplete();
+
+        verify(client, times(1)).delete(oldFailed);
+        verify(client, times(0)).delete(oldPending);
+        verify(client, times(0)).delete(oldUploading);
+    }
+
     private static BackupUploadLog logWithName(String name, Instant startedAt) {
         BackupUploadLog rec = new BackupUploadLog();
         Metadata meta = new Metadata();

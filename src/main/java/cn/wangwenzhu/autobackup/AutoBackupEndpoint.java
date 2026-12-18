@@ -201,7 +201,8 @@ public class AutoBackupEndpoint implements CustomEndpoint {
         BackupUploadLog.Spec spec = record.getSpec() != null
             ? record.getSpec() : new BackupUploadLog.Spec();
         String name = record.getMetadata() != null ? record.getMetadata().getName() : "";
-        boolean localExists = isLocalBackupFileExists(spec.getBackupFilename());
+        boolean localExists = spec.getStatus() == UploadStatus.FAILED
+            && isLocalBackupFileExists(spec.getBackupFilename());
         return new UploadLogItemVo(
             name,
             spec.getBatchId(),

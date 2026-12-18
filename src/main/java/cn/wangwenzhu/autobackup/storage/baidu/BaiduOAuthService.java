@@ -5,7 +5,9 @@ import cn.wangwenzhu.autobackup.storage.SecretMasker;
 import cn.wangwenzhu.autobackup.storage.StorageException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.net.URI;
 import java.net.URLEncoder;
+import java.util.Map;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -98,14 +100,19 @@ public class BaiduOAuthService {
         return resolveConfig()
             .flatMap(config -> {
                 validateAppCredentials(config);
-                String uri = UriComponentsBuilder.fromUriString(openApiBaseUrl + "/oauth/2.0/token")
+                URI uri = UriComponentsBuilder.fromUriString(openApiBaseUrl + "/oauth/2.0/token")
                     .queryParam("grant_type", "authorization_code")
-                    .queryParam("code", code.trim())
-                    .queryParam("client_id", config.getAppKey().trim())
-                    .queryParam("client_secret", config.getSecretKey().trim())
+                    .queryParam("code", "{code}")
+                    .queryParam("client_id", "{client_id}")
+                    .queryParam("client_secret", "{client_secret}")
                     .queryParam("redirect_uri", "oob")
-                    .build()
-                    .toUriString();
+                    .encode()
+                    .buildAndExpand(Map.of(
+                        "code", code.trim(),
+                        "client_id", config.getAppKey().trim(),
+                        "client_secret", config.getSecretKey().trim()
+                    ))
+                    .toUri();
 
                 return requestTokenEndpoint(uri)
                     .flatMap(tokenStore::save)
@@ -166,14 +173,19 @@ public class BaiduOAuthService {
                             return Mono.error(StorageException.nonRetryable("BAIDU_NOT_AUTHORIZED",
                                 "百度网盘尚未完成 OAuth 授权，请先在控制台完成授权绑定"));
                         }
-                        String uri = UriComponentsBuilder
+                        URI uri = UriComponentsBuilder
                             .fromUriString(openApiBaseUrl + "/oauth/2.0/token")
                             .queryParam("grant_type", "refresh_token")
-                            .queryParam("refresh_token", refreshToken.trim())
-                            .queryParam("client_id", config.getAppKey().trim())
-                            .queryParam("client_secret", config.getSecretKey().trim())
-                            .build()
-                            .toUriString();
+                            .queryParam("refresh_token", "{refresh_token}")
+                            .queryParam("client_id", "{client_id}")
+                            .queryParam("client_secret", "{client_secret}")
+                            .encode()
+                            .buildAndExpand(Map.of(
+                                "refresh_token", refreshToken.trim(),
+                                "client_id", config.getAppKey().trim(),
+                                "client_secret", config.getSecretKey().trim()
+                            ))
+                            .toUri();
 
                         log.info("Refreshing Baidu Netdisk OAuth access_token");
                         return requestTokenEndpoint(uri)
@@ -182,7 +194,7 @@ public class BaiduOAuthService {
             });
     }
 
-    private Mono<BaiduTokenState> requestTokenEndpoint(String uri) {
+    private Mono<BaiduTokenState> requestTokenEndpoint(URI uri) {
         return webClient.get()
             .uri(uri)
             .exchangeToMono(response -> response.bodyToMono(String.class)

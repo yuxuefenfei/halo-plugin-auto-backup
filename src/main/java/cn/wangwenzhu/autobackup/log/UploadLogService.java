@@ -149,6 +149,9 @@ public class UploadLogService {
         Sort sort = Sort.by(Sort.Order.desc("spec.startedAt"));
         return client.listAll(BackupUploadLog.class, options, sort)
             .skip(limit)
+            .filter(oldLog -> oldLog.getSpec() == null
+                || (oldLog.getSpec().getStatus() != UploadStatus.PENDING
+                    && oldLog.getSpec().getStatus() != UploadStatus.UPLOADING))
             .flatMap(oldLog -> client.delete(oldLog)
                 .thenReturn(1)
                 .onErrorResume(err -> {

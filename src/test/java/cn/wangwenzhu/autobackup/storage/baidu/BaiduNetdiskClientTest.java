@@ -5,10 +5,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import cn.wangwenzhu.autobackup.storage.RemoteBackupFile;
 import cn.wangwenzhu.autobackup.storage.StorageException;
 import cn.wangwenzhu.autobackup.storage.StorageUploadResult;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.HexFormat;
 import java.util.List;
 import okhttp3.mockwebserver.MockResponse;
@@ -38,7 +40,9 @@ class BaiduNetdiskClientTest {
             WebClient.builder().build(),
             baseUrl,
             baseUrl,
-            BaiduNetdiskClient.CHUNK_SIZE_BYTES
+            BaiduNetdiskClient.CHUNK_SIZE_BYTES,
+            2,
+            Duration.ofMillis(10)
         );
     }
 
@@ -48,7 +52,7 @@ class BaiduNetdiskClientTest {
     }
 
     @Test
-    void uploadFileChunked_over4Mb_executesThreeStepFlowAndVerifiesSliceMd5() throws Exception {
+    void uploadFileChunked_over4Mb_executesLocateUploadAndVerifiesSliceMd5() throws Exception {
         // Create a 9MB + 123B file -> 3 slices: 4MB, 4MB, 1MB + 123B
         int slice1Len = 4 * 1024 * 1024;
         int slice2Len = 4 * 1024 * 1024;
@@ -72,11 +76,13 @@ class BaiduNetdiskClientTest {
 
         // 1. precreate response (include '+' and '=' in uploadid to verify query encoding)
         mockServer.enqueue(jsonResponse("{\"errno\":0,\"return_type\":1,\"uploadid\":\"P1-abc+def==\"}"));
-        // 2. superfile2 responses for 3 slices
+        // 2. locateupload response (empty servers -> falls back cleanly to mockServer baseUrl)
+        mockServer.enqueue(jsonResponse("{\"error_code\":0,\"servers\":[]}"));
+        // 3. superfile2 responses for 3 slices
         mockServer.enqueue(jsonResponse("{\"md5\":\"" + md5Part0 + "\"}"));
         mockServer.enqueue(jsonResponse("{\"md5\":\"" + md5Part1 + "\"}"));
         mockServer.enqueue(jsonResponse("{\"md5\":\"" + md5Part2 + "\"}"));
-        // 3. create response
+        // 4. create response
         mockServer.enqueue(jsonResponse(
             "{\"errno\":0,\"path\":\"" + remotePath + "\",\"size\":" + totalSize + "}"));
 
@@ -87,12 +93,18 @@ class BaiduNetdiskClientTest {
             })
             .verifyComplete();
 
-        assertThat(mockServer.getRequestCount()).isEqualTo(5);
+        assertThat(mockServer.getRequestCount()).isEqualTo(6);
 
         RecordedRequest precreateReq = mockServer.takeRequest();
         assertThat(precreateReq.getPath()).contains("method=precreate");
         String precreateBody = precreateReq.getBody().readUtf8();
         assertThat(precreateBody).contains(md5Part0).contains(md5Part1).contains(md5Part2);
+
+        RecordedRequest locateReq = mockServer.takeRequest();
+        assertThat(locateReq.getPath())
+            .contains("method=locateupload")
+            .contains("upload_version=2.0")
+            .contains("uploadid=P1-abc%2Bdef%3D%3D");
 
         RecordedRequest sliceReq0 = mockServer.takeRequest();
         assertThat(sliceReq0.getPath())
@@ -122,11 +134,83 @@ class BaiduNetdiskClientTest {
     }
 
     @Test
+    void uploadFileChunked_transientHttp500OnSliceRetriesOnlyFailedSlice() throws Exception {
+        // Use small chunk size (10 bytes) -> 25 bytes = 3 slices (10, 10, 5)
+        String baseUrl = mockServer.url("").toString();
+        BaiduNetdiskClient smallChunkClient = new BaiduNetdiskClient(
+            WebClient.builder().build(), baseUrl, baseUrl, 10, 2, Duration.ofMillis(10));
+
+        byte[] content = "0123456789abcdefghij12345".getBytes();
+        Path file = tempDir.resolve("halo-backup-retry-slice.zip");
+        Files.write(file, content);
+
+        String md5Part0 = md5Hex("0123456789".getBytes());
+        String md5Part1 = md5Hex("abcdefghij".getBytes());
+        String md5Part2 = md5Hex("12345".getBytes());
+        String remotePath = "/apps/demo/halo-backup-retry-slice.zip";
+
+        // 1. precreate
+        mockServer.enqueue(jsonResponse("{\"errno\":0,\"return_type\":1,\"uploadid\":\"up-slice\"}"));
+        // 2. locateupload fails -> should gracefully fall back to baseUrl
+        mockServer.enqueue(new MockResponse().setResponseCode(500));
+        // 3. part0 succeeds
+        mockServer.enqueue(jsonResponse("{\"md5\":\"" + md5Part0 + "\"}"));
+        // 4. part1 fails once with empty HTTP 500, then succeeds on slice retry
+        mockServer.enqueue(new MockResponse().setResponseCode(500));
+        mockServer.enqueue(jsonResponse("{\"md5\":\"" + md5Part1 + "\"}"));
+        // 5. part2 succeeds
+        mockServer.enqueue(jsonResponse("{\"md5\":\"" + md5Part2 + "\"}"));
+        // 6. create succeeds
+        mockServer.enqueue(jsonResponse(
+            "{\"errno\":0,\"path\":\"" + remotePath + "\",\"size\":" + content.length + "}"));
+
+        StepVerifier.create(smallChunkClient.uploadFileChunked("tok-123", file, remotePath))
+            .assertNext(res -> {
+                assertThat(res.remotePath()).isEqualTo(remotePath);
+                assertThat(res.fileSize()).isEqualTo(content.length);
+            })
+            .verifyComplete();
+
+        assertThat(mockServer.getRequestCount()).isEqualTo(7);
+        assertThat(mockServer.takeRequest().getPath()).contains("method=precreate");
+        assertThat(mockServer.takeRequest().getPath()).contains("method=locateupload");
+        assertThat(mockServer.takeRequest().getPath()).contains("partseq=0");
+        assertThat(mockServer.takeRequest().getPath()).contains("partseq=1");
+        assertThat(mockServer.takeRequest().getPath()).contains("partseq=1");
+        assertThat(mockServer.takeRequest().getPath()).contains("partseq=2");
+        assertThat(mockServer.takeRequest().getPath()).contains("method=create");
+    }
+
+    @Test
+    void extractUploadHosts_prefersHttpsServersAndAppendsFallback() throws Exception {
+        String sampleLocateJson = """
+            {
+              "bak_servers": [{"server": "https://c.pcs.baidu.com"}],
+              "host": "c.pcs.baidu.com",
+              "servers": [
+                {"server": "https://c10.pcs.baidu.com"},
+                {"server": "https://c9.pcs.baidu.com"},
+                {"server": "http://c10.pcs.baidu.com"}
+              ]
+            }
+            """;
+        var node = new ObjectMapper().readTree(sampleLocateJson);
+        List<String> hosts = client.extractUploadHosts(node);
+        assertThat(hosts).startsWith(
+            "https://c10.pcs.baidu.com",
+            "https://c9.pcs.baidu.com",
+            "https://c.pcs.baidu.com"
+        );
+        assertThat(hosts).noneMatch(h -> h.startsWith("http://c10."));
+    }
+
+    @Test
     void uploadFileChunked_http403WithBaiduErrorJsonPreservesErrorCodeAndMessage() throws Exception {
         Path file = tempDir.resolve("halo-backup-403.zip");
         Files.write(file, "hello-backup-content".getBytes());
 
         mockServer.enqueue(jsonResponse("{\"errno\":0,\"return_type\":1,\"uploadid\":\"up-403\"}"));
+        mockServer.enqueue(jsonResponse("{\"error_code\":0,\"servers\":[]}"));
         mockServer.enqueue(new MockResponse()
             .setResponseCode(403)
             .addHeader("Content-Type", "text/json")
@@ -148,6 +232,7 @@ class BaiduNetdiskClientTest {
         Files.write(file, "hello-backup-content".getBytes());
 
         mockServer.enqueue(jsonResponse("{\"errno\":0,\"return_type\":1,\"uploadid\":\"up-401\"}"));
+        mockServer.enqueue(jsonResponse("{\"error_code\":0,\"servers\":[]}"));
         mockServer.enqueue(new MockResponse()
             .setResponseCode(401)
             .addHeader("Content-Type", "application/json")
@@ -169,6 +254,10 @@ class BaiduNetdiskClientTest {
         Files.write(file, "hello-backup-content".getBytes());
 
         mockServer.enqueue(jsonResponse("{\"errno\":0,\"return_type\":1,\"uploadid\":\"up-1\"}"));
+        mockServer.enqueue(jsonResponse("{\"error_code\":0,\"servers\":[]}"));
+        // 1 initial attempt + 2 slice retries = 3 responses
+        mockServer.enqueue(jsonResponse("{\"md5\":\"00000000000000000000000000000000\"}"));
+        mockServer.enqueue(jsonResponse("{\"md5\":\"00000000000000000000000000000000\"}"));
         mockServer.enqueue(jsonResponse("{\"md5\":\"00000000000000000000000000000000\"}"));
 
         StepVerifier.create(client.uploadFileChunked("tok-123", file, "/apps/demo/a.zip"))

@@ -18,13 +18,16 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeoutException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
@@ -34,6 +37,7 @@ import org.springframework.util.MultiValueMap;
 import org.springframework.web.reactive.function.BodyInserters;
 import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.reactive.function.client.WebClientRequestException;
 import org.springframework.web.util.UriComponentsBuilder;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -41,7 +45,8 @@ import reactor.core.scheduler.Schedulers;
 
 /**
  * 纯 Java 响应式百度网盘开放平台 REST 客户端（xpan / pcs）。
- * 按 4MB 切片流式执行 precreate -> superfile2 -> create，并逐片核对服务端返回的 MD5，避免大备份整包读入 JVM 堆内存。
+ * 按 4MB 切片流式执行 precreate -> locateupload -> superfile2 -> create，
+ * 支持动态上传节点选路、单片独立重试与节点轮换，避免大备份整包读入堆内存或单片波动导致整文件重传。
  */
 @Slf4j
 @Component
@@ -50,7 +55,10 @@ public class BaiduNetdiskClient {
     public static final String DEFAULT_PAN_BASE_URL = "https://pan.baidu.com";
     public static final String DEFAULT_PCS_BASE_URL = "https://d.pcs.baidu.com";
     public static final int CHUNK_SIZE_BYTES = 4 * 1024 * 1024; // 4 MiB
+    public static final int DEFAULT_MAX_SLICE_RETRIES = 3;
+    public static final Duration DEFAULT_SLICE_RETRY_BACKOFF = Duration.ofSeconds(1);
 
+    private static final String LOCATE_UPLOAD_APP_ID = "250528";
     private static final int MAX_ERROR_BODY_CHARS = 300;
     private static final Set<Integer> TOKEN_EXPIRED_CODES = Set.of(-6, 110, 111, 31023, 42000);
     private static final Set<Integer> RETRYABLE_CODES =
@@ -61,20 +69,31 @@ public class BaiduNetdiskClient {
     private final String panBaseUrl;
     private final String pcsBaseUrl;
     private final int chunkSizeBytes;
+    private final int maxSliceRetries;
+    private final Duration sliceRetryBackoff;
 
     @Autowired
     public BaiduNetdiskClient() {
         this(createDefaultWebClient(), DEFAULT_PAN_BASE_URL, DEFAULT_PCS_BASE_URL,
-            CHUNK_SIZE_BYTES);
+            CHUNK_SIZE_BYTES, DEFAULT_MAX_SLICE_RETRIES, DEFAULT_SLICE_RETRY_BACKOFF);
     }
 
     public BaiduNetdiskClient(WebClient webClient, String panBaseUrl, String pcsBaseUrl,
         int chunkSizeBytes) {
+        this(webClient, panBaseUrl, pcsBaseUrl, chunkSizeBytes,
+            DEFAULT_MAX_SLICE_RETRIES, DEFAULT_SLICE_RETRY_BACKOFF);
+    }
+
+    public BaiduNetdiskClient(WebClient webClient, String panBaseUrl, String pcsBaseUrl,
+        int chunkSizeBytes, int maxSliceRetries, Duration sliceRetryBackoff) {
         this.webClient = webClient;
         this.objectMapper = new ObjectMapper();
         this.panBaseUrl = panBaseUrl.replaceAll("/+$", "");
         this.pcsBaseUrl = pcsBaseUrl.replaceAll("/+$", "");
         this.chunkSizeBytes = chunkSizeBytes > 0 ? chunkSizeBytes : CHUNK_SIZE_BYTES;
+        this.maxSliceRetries = Math.max(0, maxSliceRetries);
+        this.sliceRetryBackoff = sliceRetryBackoff != null && !sliceRetryBackoff.isNegative()
+            ? sliceRetryBackoff : DEFAULT_SLICE_RETRY_BACKOFF;
     }
 
     private static WebClient createDefaultWebClient() {
@@ -116,11 +135,12 @@ public class BaiduNetdiskClient {
     }
 
     /**
-     * 执行百度网盘三步流式分片上传：
+     * 执行百度网盘流式分片上传：
      * 1) 在 boundedElastic 线程流式计算各 4MB 分片 MD5；
      * 2) 调用 precreate（若命中秒传 return_type=2 则直接返回）；
-     * 3) 顺序调用 superfile2 上传分片并校验返回 MD5；
-     * 4) 调用 create 合并为最终文件。
+     * 3) 调用 locateupload 获取就近上传节点列表（失败时自动回退到默认 PCS 域名）；
+     * 4) 顺序调用 superfile2 上传分片，单片异常时独立退避重试并轮换节点；
+     * 5) 调用 create 合并为最终文件。
      */
     public Mono<StorageUploadResult> uploadFileChunked(String accessToken, Path localFile,
         String remotePath) {
@@ -134,8 +154,10 @@ public class BaiduNetdiskClient {
                         log.info("Baidu Netdisk rapid upload matched for {}", finalPath);
                         return Mono.just(new StorageUploadResult(finalPath, plan.fileSize()));
                     }
-                    return uploadAllSlices(accessToken, localFile, remotePath, pre.uploadId(),
-                        plan.fileSize(), plan.blockMd5s())
+                    return locateUploadServers(accessToken, remotePath, pre.uploadId())
+                        .flatMap(uploadHosts -> uploadAllSlices(
+                            accessToken, localFile, remotePath, pre.uploadId(),
+                            plan.fileSize(), plan.blockMd5s(), uploadHosts))
                         .then(createFile(accessToken, remotePath, plan.fileSize(),
                             pre.uploadId(), plan.blockMd5s()));
                 }));
@@ -288,68 +310,163 @@ public class BaiduNetdiskClient {
             });
     }
 
+    /**
+     * 调用百度 PCS locateupload 获取官方分配的就近上传节点列表（优先 HTTPS 节点），
+     * 避免直连默认入口域名 d.pcs.baidu.com 在慢上行或跨区链路下频繁出现 500 网关超时。
+     */
+    private Mono<List<String>> locateUploadServers(String accessToken, String remotePath,
+        String uploadId) {
+        URI uri = UriComponentsBuilder.fromUriString(pcsBaseUrl + "/rest/2.0/pcs/file")
+            .queryParam("method", "locateupload")
+            .queryParam("appid", LOCATE_UPLOAD_APP_ID)
+            .queryParam("access_token", "{access_token}")
+            .queryParam("path", "{path}")
+            .queryParam("uploadid", "{uploadid}")
+            .queryParam("upload_version", "2.0")
+            .encode()
+            .buildAndExpand(Map.of(
+                "access_token", accessToken,
+                "path", remotePath,
+                "uploadid", uploadId
+            ))
+            .toUri();
+
+        return exchangeJson(webClient.get().uri(uri), "locateupload", true)
+            .map(this::extractUploadHosts)
+            .doOnNext(hosts -> log.info("Baidu locateupload resolved {} candidate host(s): {}",
+                hosts.size(), hosts))
+            .onErrorResume(err -> {
+                log.warn("Baidu locateupload failed, falling back to {}: {}",
+                    pcsBaseUrl, SecretMasker.sanitize(err.getMessage()));
+                return Mono.just(List.of(pcsBaseUrl));
+            });
+    }
+
+    List<String> extractUploadHosts(JsonNode node) {
+        LinkedHashSet<String> hosts = new LinkedHashSet<>();
+        if (node != null) {
+            addHttpsServers(node.path("servers"), hosts);
+            addHttpsServers(node.path("bak_servers"), hosts);
+            String host = node.path("host").asText("").trim();
+            if (!host.isBlank()) {
+                String normalized = host.startsWith("http://") || host.startsWith("https://")
+                    ? host : "https://" + host;
+                hosts.add(normalized.replaceAll("/+$", ""));
+            }
+        }
+        hosts.add(pcsBaseUrl);
+        return List.copyOf(hosts);
+    }
+
+    private static void addHttpsServers(JsonNode arrayNode, LinkedHashSet<String> target) {
+        if (!arrayNode.isArray()) {
+            return;
+        }
+        for (JsonNode item : arrayNode) {
+            String server = item.path("server").asText("").trim();
+            if (server.startsWith("https://")) {
+                target.add(server.replaceAll("/+$", ""));
+            }
+        }
+    }
+
     private Mono<Void> uploadAllSlices(String accessToken, Path localFile, String remotePath,
-        String uploadId, long fileSize, List<String> blockMd5s) {
+        String uploadId, long fileSize, List<String> blockMd5s, List<String> uploadHosts) {
         String filename = localFile.getFileName().toString();
+        List<String> effectiveHosts = uploadHosts == null || uploadHosts.isEmpty()
+            ? List.of(pcsBaseUrl) : uploadHosts;
         return Flux.range(0, blockMd5s.size())
-            .concatMap(partSeq -> uploadSingleSlice(
-                accessToken, localFile, filename, remotePath, uploadId,
-                partSeq, fileSize, blockMd5s.get(partSeq)))
+            .concatMap(partSeq -> Mono.fromCallable(() -> readSliceBytes(localFile, partSeq, fileSize))
+                .subscribeOn(Schedulers.boundedElastic())
+                .flatMap(sliceBytes -> uploadSingleSliceWithRetry(
+                    accessToken, filename, remotePath, uploadId, partSeq,
+                    sliceBytes, blockMd5s.get(partSeq), effectiveHosts, 0)))
             .then();
     }
 
-    private Mono<Void> uploadSingleSlice(String accessToken, Path localFile, String filename,
-        String remotePath, String uploadId, int partSeq, long fileSize, String expectedMd5) {
-
-        return Mono.fromCallable(() -> readSliceBytes(localFile, partSeq, fileSize))
-            .subscribeOn(Schedulers.boundedElastic())
-            .flatMap(sliceBytes -> {
-                // 使用模板变量编码，确保 path 中的 '/' 以及 uploadid 中可能出现的 '+'/'=' 被正确百分号编码
-                URI uri = UriComponentsBuilder.fromUriString(pcsBaseUrl + "/rest/2.0/pcs/superfile2")
-                    .queryParam("method", "upload")
-                    .queryParam("access_token", "{access_token}")
-                    .queryParam("type", "tmpfile")
-                    .queryParam("path", "{path}")
-                    .queryParam("uploadid", "{uploadid}")
-                    .queryParam("partseq", partSeq)
-                    .encode()
-                    .buildAndExpand(Map.of(
-                        "access_token", accessToken,
-                        "path", remotePath,
-                        "uploadid", uploadId
-                    ))
-                    .toUri();
-
-                // 百度 PCS superfile2 网关严格禁止 Transfer-Encoding: chunked（会返回 HTTP 403 / 31211），
-                // 而 WebClient 的 BodyInserters.fromMultipartData 会走流式分块传输且不计算 Content-Length。
-                // 单片固定 <= 4MiB，直接拼装定长 multipart byte[] 并显式携带 Content-Length 即可彻底规避。
-                String boundary = "----HaloAutoBackup" + UUID.randomUUID().toString().replace("-", "");
-                byte[] multipartPayload = buildMultipartFilePayload(
-                    boundary, filename + ".part" + partSeq, sliceBytes);
-                MediaType multipartType = MediaType.parseMediaType(
-                    "multipart/form-data; boundary=" + boundary);
-
-                String apiName = "superfile2:part" + partSeq;
-                return exchangeJson(
-                    webClient.post()
-                        .uri(uri)
-                        .contentType(multipartType)
-                        .contentLength(multipartPayload.length)
-                        .bodyValue(multipartPayload),
-                    apiName
-                )
-                    .doOnNext(node -> {
-                        checkBaiduErrno(node, apiName);
-                        String returnedMd5 = node.path("md5").asText("");
-                        if (!returnedMd5.isBlank()
-                            && !returnedMd5.equalsIgnoreCase(expectedMd5)) {
-                            throw StorageException.retryable("BAIDU_SLICE_MD5_MISMATCH",
-                                String.format("分片 %d MD5 校验不一致 (expected=%s, actual=%s)",
-                                    partSeq, expectedMd5, returnedMd5), null);
-                        }
-                    })
-                    .then();
+    private Mono<Void> uploadSingleSliceWithRetry(String accessToken, String filename,
+        String remotePath, String uploadId, int partSeq, byte[] sliceBytes,
+        String expectedMd5, List<String> uploadHosts, int attempt) {
+        String targetHost = uploadHosts.get(attempt % uploadHosts.size());
+        return uploadSingleSlice(accessToken, targetHost, filename, remotePath, uploadId,
+            partSeq, sliceBytes, expectedMd5)
+            .onErrorResume(err -> {
+                if (attempt < maxSliceRetries && isSliceRetryable(err)) {
+                    int nextAttempt = attempt + 1;
+                    long delayMs = sliceRetryBackoff.toMillis() * (1L << attempt);
+                    String nextHost = uploadHosts.get(nextAttempt % uploadHosts.size());
+                    log.warn("Baidu superfile2 slice retry partSeq={} attempt={}/{} "
+                            + "failedHost={} nextHost={} delayMs={} reason={}",
+                        partSeq, nextAttempt, maxSliceRetries, targetHost, nextHost,
+                        delayMs, SecretMasker.sanitize(err.getMessage()));
+                    Mono<Void> delayed = delayMs > 0
+                        ? Mono.delay(Duration.ofMillis(delayMs)).then()
+                        : Mono.empty();
+                    return delayed.then(Mono.defer(() -> uploadSingleSliceWithRetry(
+                        accessToken, filename, remotePath, uploadId, partSeq,
+                        sliceBytes, expectedMd5, uploadHosts, nextAttempt)));
+                }
+                return Mono.error(err);
             });
+    }
+
+    private static boolean isSliceRetryable(Throwable err) {
+        if (err instanceof StorageException se) {
+            return se.isRetryable();
+        }
+        return err instanceof WebClientRequestException
+            || err instanceof IOException
+            || err instanceof TimeoutException;
+    }
+
+    private Mono<Void> uploadSingleSlice(String accessToken, String uploadBaseUrl,
+        String filename, String remotePath, String uploadId, int partSeq,
+        byte[] sliceBytes, String expectedMd5) {
+        // 使用模板变量编码，确保 path 中的 '/' 以及 uploadid 中可能出现的 '+'/'=' 被正确百分号编码
+        URI uri = UriComponentsBuilder.fromUriString(uploadBaseUrl + "/rest/2.0/pcs/superfile2")
+            .queryParam("method", "upload")
+            .queryParam("access_token", "{access_token}")
+            .queryParam("type", "tmpfile")
+            .queryParam("path", "{path}")
+            .queryParam("uploadid", "{uploadid}")
+            .queryParam("partseq", partSeq)
+            .encode()
+            .buildAndExpand(Map.of(
+                "access_token", accessToken,
+                "path", remotePath,
+                "uploadid", uploadId
+            ))
+            .toUri();
+
+        // 百度 PCS superfile2 网关严格禁止 Transfer-Encoding: chunked（会返回 HTTP 403 / 31211），
+        // 而 WebClient 的 BodyInserters.fromMultipartData 会走流式分块传输且不计算 Content-Length。
+        // 单片固定 <= 4MiB，直接拼装定长 multipart byte[] 并显式携带 Content-Length 即可彻底规避。
+        String boundary = "----HaloAutoBackup" + UUID.randomUUID().toString().replace("-", "");
+        byte[] multipartPayload = buildMultipartFilePayload(
+            boundary, filename + ".part" + partSeq, sliceBytes);
+        MediaType multipartType = MediaType.parseMediaType(
+            "multipart/form-data; boundary=" + boundary);
+
+        String apiName = "superfile2:part" + partSeq;
+        return exchangeJson(
+            webClient.post()
+                .uri(uri)
+                .contentType(multipartType)
+                .contentLength(multipartPayload.length)
+                .bodyValue(multipartPayload),
+            apiName
+        )
+            .doOnNext(node -> {
+                checkBaiduErrno(node, apiName);
+                String returnedMd5 = node.path("md5").asText("");
+                if (!returnedMd5.isBlank()
+                    && !returnedMd5.equalsIgnoreCase(expectedMd5)) {
+                    throw StorageException.retryable("BAIDU_SLICE_MD5_MISMATCH",
+                        String.format("分片 %d MD5 校验不一致 (expected=%s, actual=%s)",
+                            partSeq, expectedMd5, returnedMd5), null);
+                }
+            })
+            .then();
     }
 
     private static byte[] buildMultipartFilePayload(String boundary, String partFilename,

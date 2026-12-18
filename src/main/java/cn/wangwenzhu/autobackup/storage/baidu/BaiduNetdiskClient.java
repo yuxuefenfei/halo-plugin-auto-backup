@@ -4,6 +4,8 @@ import cn.wangwenzhu.autobackup.storage.RemoteBackupFile;
 import cn.wangwenzhu.autobackup.storage.SecretMasker;
 import cn.wangwenzhu.autobackup.storage.StorageException;
 import cn.wangwenzhu.autobackup.storage.StorageUploadResult;
+import cn.wangwenzhu.autobackup.storage.UploadProgress;
+import java.util.function.Consumer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.ByteArrayOutputStream;
@@ -144,23 +146,49 @@ public class BaiduNetdiskClient {
      */
     public Mono<StorageUploadResult> uploadFileChunked(String accessToken, Path localFile,
         String remotePath) {
-        return Mono.fromCallable(() -> computeFileMetadataAndBlockMd5s(localFile))
+        return uploadFileChunked(accessToken, localFile, remotePath, null);
+    }
+
+    public Mono<StorageUploadResult> uploadFileChunked(String accessToken, Path localFile,
+        String remotePath, Consumer<UploadProgress> progressListener) {
+        Consumer<UploadProgress> listener = progressListener != null ? progressListener : ignored -> { };
+        return Mono.fromCallable(() -> {
+                long rawSize = Files.isRegularFile(localFile) ? Files.size(localFile) : 0L;
+                notifyProgress(listener, UploadProgress.hashing(rawSize));
+                return computeFileMetadataAndBlockMd5s(localFile);
+            })
             .subscribeOn(Schedulers.boundedElastic())
-            .flatMap(plan -> precreate(accessToken, remotePath, plan.fileSize(), plan.blockMd5s())
-                .flatMap(pre -> {
-                    if (pre.returnType() == 2) {
-                        String finalPath = pre.rapidPath() != null && !pre.rapidPath().isBlank()
-                            ? pre.rapidPath() : remotePath;
-                        log.info("Baidu Netdisk rapid upload matched for {}", finalPath);
-                        return Mono.just(new StorageUploadResult(finalPath, plan.fileSize()));
-                    }
-                    return locateUploadServers(accessToken, remotePath, pre.uploadId())
-                        .flatMap(uploadHosts -> uploadAllSlices(
-                            accessToken, localFile, remotePath, pre.uploadId(),
-                            plan.fileSize(), plan.blockMd5s(), uploadHosts))
-                        .then(createFile(accessToken, remotePath, plan.fileSize(),
-                            pre.uploadId(), plan.blockMd5s()));
-                }));
+            .flatMap(plan -> {
+                int totalParts = plan.blockMd5s().size();
+                notifyProgress(listener, UploadProgress.precreate(totalParts, plan.fileSize()));
+                return precreate(accessToken, remotePath, plan.fileSize(), plan.blockMd5s())
+                    .flatMap(pre -> {
+                        if (pre.returnType() == 2) {
+                            String finalPath = pre.rapidPath() != null && !pre.rapidPath().isBlank()
+                                ? pre.rapidPath() : remotePath;
+                            log.info("Baidu Netdisk rapid upload matched for {}", finalPath);
+                            return Mono.just(new StorageUploadResult(finalPath, plan.fileSize()));
+                        }
+                        return locateUploadServers(accessToken, remotePath, pre.uploadId())
+                            .flatMap(uploadHosts -> uploadAllSlices(
+                                accessToken, localFile, remotePath, pre.uploadId(),
+                                plan.fileSize(), plan.blockMd5s(), uploadHosts, listener))
+                            .then(Mono.defer(() -> {
+                                notifyProgress(listener,
+                                    UploadProgress.merging(totalParts, plan.fileSize()));
+                                return createFile(accessToken, remotePath, plan.fileSize(),
+                                    pre.uploadId(), plan.blockMd5s());
+                            }));
+                    });
+            });
+    }
+
+    private static void notifyProgress(Consumer<UploadProgress> listener, UploadProgress progress) {
+        try {
+            listener.accept(progress);
+        } catch (Exception ignored) {
+            // 进度回调异常不影响主上传链路
+        }
     }
 
     /**
@@ -371,22 +399,35 @@ public class BaiduNetdiskClient {
     }
 
     private Mono<Void> uploadAllSlices(String accessToken, Path localFile, String remotePath,
-        String uploadId, long fileSize, List<String> blockMd5s, List<String> uploadHosts) {
+        String uploadId, long fileSize, List<String> blockMd5s, List<String> uploadHosts,
+        Consumer<UploadProgress> progressListener) {
         String filename = localFile.getFileName().toString();
+        int totalParts = blockMd5s.size();
         List<String> effectiveHosts = uploadHosts == null || uploadHosts.isEmpty()
             ? List.of(pcsBaseUrl) : uploadHosts;
-        return Flux.range(0, blockMd5s.size())
+        notifyProgress(progressListener, UploadProgress.uploadingSlice(
+            0, totalParts, 0L, fileSize, String.format("已传 0/%d 片", totalParts)));
+        return Flux.range(0, totalParts)
             .concatMap(partSeq -> Mono.fromCallable(() -> readSliceBytes(localFile, partSeq, fileSize))
                 .subscribeOn(Schedulers.boundedElastic())
                 .flatMap(sliceBytes -> uploadSingleSliceWithRetry(
-                    accessToken, filename, remotePath, uploadId, partSeq,
-                    sliceBytes, blockMd5s.get(partSeq), effectiveHosts, 0)))
+                    accessToken, filename, remotePath, uploadId, partSeq, totalParts,
+                    fileSize, sliceBytes, blockMd5s.get(partSeq), effectiveHosts, 0,
+                    progressListener)
+                    .doOnSuccess(ignored -> {
+                        int completed = partSeq + 1;
+                        long uploaded = Math.min(fileSize, (long) completed * chunkSizeBytes);
+                        notifyProgress(progressListener, UploadProgress.uploadingSlice(
+                            completed, totalParts, uploaded, fileSize,
+                            String.format("已传 %d/%d 片", completed, totalParts)));
+                    })))
             .then();
     }
 
     private Mono<Void> uploadSingleSliceWithRetry(String accessToken, String filename,
-        String remotePath, String uploadId, int partSeq, byte[] sliceBytes,
-        String expectedMd5, List<String> uploadHosts, int attempt) {
+        String remotePath, String uploadId, int partSeq, int totalParts, long fileSize,
+        byte[] sliceBytes, String expectedMd5, List<String> uploadHosts, int attempt,
+        Consumer<UploadProgress> progressListener) {
         String targetHost = uploadHosts.get(attempt % uploadHosts.size());
         return uploadSingleSlice(accessToken, targetHost, filename, remotePath, uploadId,
             partSeq, sliceBytes, expectedMd5)
@@ -399,12 +440,18 @@ public class BaiduNetdiskClient {
                             + "failedHost={} nextHost={} delayMs={} reason={}",
                         partSeq, nextAttempt, maxSliceRetries, targetHost, nextHost,
                         delayMs, SecretMasker.sanitize(err.getMessage()));
+                    long uploadedSoFar = Math.min(fileSize, (long) partSeq * chunkSizeBytes);
+                    notifyProgress(progressListener, UploadProgress.uploadingSlice(
+                        partSeq, totalParts, uploadedSoFar, fileSize,
+                        String.format("分片 %d 重试中 (%d/%d)",
+                            partSeq + 1, nextAttempt, maxSliceRetries)));
                     Mono<Void> delayed = delayMs > 0
                         ? Mono.delay(Duration.ofMillis(delayMs)).then()
                         : Mono.empty();
                     return delayed.then(Mono.defer(() -> uploadSingleSliceWithRetry(
-                        accessToken, filename, remotePath, uploadId, partSeq,
-                        sliceBytes, expectedMd5, uploadHosts, nextAttempt)));
+                        accessToken, filename, remotePath, uploadId, partSeq, totalParts,
+                        fileSize, sliceBytes, expectedMd5, uploadHosts, nextAttempt,
+                        progressListener)));
                 }
                 return Mono.error(err);
             });

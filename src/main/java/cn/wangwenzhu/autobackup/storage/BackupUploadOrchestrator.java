@@ -53,6 +53,7 @@ public class BackupUploadOrchestrator {
     private final int maxRetries;
     private final Duration initialBackoff;
     private final int maxTokenRefreshRetries;
+    private final UploadProgressHub progressHub;
     private final Set<String> inFlightKeys = ConcurrentHashMap.newKeySet();
 
     @Autowired
@@ -60,10 +61,12 @@ public class BackupUploadOrchestrator {
         List<BackupStorageProvider> providers,
         UploadLogService uploadLogService,
         BackupRootGetter backupRootGetter,
-        BaseConfigService baseConfigService) {
+        BaseConfigService baseConfigService,
+        UploadProgressHub progressHub) {
         this(providers, uploadLogService, backupRootGetter,
             () -> baseConfigService.getConfig().map(AutoBackupConfig::getMaxUploadLogCount),
-            DEFAULT_MAX_RETRIES, DEFAULT_INITIAL_BACKOFF, DEFAULT_MAX_TOKEN_REFRESH_RETRIES);
+            DEFAULT_MAX_RETRIES, DEFAULT_INITIAL_BACKOFF, DEFAULT_MAX_TOKEN_REFRESH_RETRIES,
+            progressHub);
     }
 
     public BackupUploadOrchestrator(
@@ -74,6 +77,19 @@ public class BackupUploadOrchestrator {
         int maxRetries,
         Duration initialBackoff,
         int maxTokenRefreshRetries) {
+        this(providers, uploadLogService, backupRootGetter, maxLogCountSupplier,
+            maxRetries, initialBackoff, maxTokenRefreshRetries, new UploadProgressHub());
+    }
+
+    public BackupUploadOrchestrator(
+        List<BackupStorageProvider> providers,
+        UploadLogService uploadLogService,
+        BackupRootGetter backupRootGetter,
+        Supplier<Mono<Integer>> maxLogCountSupplier,
+        int maxRetries,
+        Duration initialBackoff,
+        int maxTokenRefreshRetries,
+        UploadProgressHub progressHub) {
         this.providers = providers != null ? providers : List.of();
         this.uploadLogService = uploadLogService;
         this.backupRootGetter = backupRootGetter;
@@ -81,6 +97,7 @@ public class BackupUploadOrchestrator {
         this.maxRetries = Math.max(0, maxRetries);
         this.initialBackoff = initialBackoff != null ? initialBackoff : DEFAULT_INITIAL_BACKOFF;
         this.maxTokenRefreshRetries = Math.max(0, maxTokenRefreshRetries);
+        this.progressHub = progressHub != null ? progressHub : new UploadProgressHub();
     }
 
     /**
@@ -161,6 +178,7 @@ public class BackupUploadOrchestrator {
                             return;
                         }
                         String newLogName = uploadingLog.getMetadata().getName();
+                        progressHub.publishCreated(newLogName, UploadStatus.UPLOADING);
                         log.info("Dispatched async retry upload log={} batch={} backup={} channel={}",
                             newLogName, ctx.retryBatchId(), ctx.backupName(),
                             ctx.provider().channelType());
@@ -324,6 +342,8 @@ public class BackupUploadOrchestrator {
                         spec.setStatus(UploadStatus.UPLOADING);
                         spec.setStartedAt(startedAt);
                     })
+                        .doOnSuccess(ignored ->
+                            progressHub.publishCreated(logName, UploadStatus.UPLOADING))
                         .then(runUploadForLog(logName, batchId, backupFilename, localFile,
                             provider, startedAt));
                 }))
@@ -370,9 +390,11 @@ public class BackupUploadOrchestrator {
                         spec.setCleanedRemoteCount(cleanedCount);
                         spec.setErrorCode(null);
                         spec.setErrorMessage(null);
-                    });
+                    }).doOnSuccess(ignored ->
+                        progressHub.publishCompleted(logName, UploadStatus.SUCCESS));
                 }))
-            .onErrorResume(err -> markFailed(logName, startedAt, retryCounter.get(), err));
+            .onErrorResume(err -> markFailed(logName, startedAt, retryCounter.get(), err)
+                .doFinally(sig -> progressHub.publishCompleted(logName, UploadStatus.FAILED)));
     }
 
     private Mono<StorageUploadResult> executeWithRetry(
@@ -384,7 +406,12 @@ public class BackupUploadOrchestrator {
         int transientAttempt,
         int tokenRefreshAttempt) {
 
-        return provider.uploadFile(localFile, remoteFilename)
+        Mono<StorageUploadResult> uploadMono = provider.uploadFile(
+            localFile, remoteFilename, progress -> progressHub.publishProgress(logName, progress));
+        if (uploadMono == null) {
+            uploadMono = provider.uploadFile(localFile, remoteFilename);
+        }
+        return uploadMono
             .onErrorResume(err -> {
                 if (err instanceof StorageException se && se.isTokenExpired()
                     && tokenRefreshAttempt < maxTokenRefreshRetries) {

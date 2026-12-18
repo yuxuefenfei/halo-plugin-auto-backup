@@ -2,6 +2,7 @@ package cn.wangwenzhu.autobackup.storage;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.function.Consumer;
 import reactor.core.publisher.Mono;
 
 /**
@@ -43,6 +44,14 @@ public interface BackupStorageProvider {
      * Implementations must not load the entire file into JVM heap memory.
      */
     Mono<StorageUploadResult> uploadFile(Path localFile, String remoteFilename);
+
+    /**
+     * 带分片进度回调的上传重载，默认委托给无回调版本以保持多云 SPI 向后兼容。
+     */
+    default Mono<StorageUploadResult> uploadFile(Path localFile, String remoteFilename,
+        Consumer<UploadProgress> progressListener) {
+        return uploadFile(localFile, remoteFilename);
+    }
 
     /**
      * Lists files currently stored in the configured remote backup directory.

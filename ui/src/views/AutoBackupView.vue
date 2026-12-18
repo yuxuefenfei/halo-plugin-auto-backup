@@ -19,8 +19,11 @@ import {
 } from "@halo-dev/components";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import {
+  UPLOAD_EVENTS_URL,
   type UploadLogItem,
+  type UploadProgress,
   type UploadStatus,
+  type UploadStreamEvent,
   extractErrorMessage,
   listUploadLogs,
   retryUploadLog,
@@ -45,8 +48,14 @@ const logs = ref<UploadLogItem[]>([]);
 const detailModalVisible = ref(false);
 const activeLog = ref<UploadLogItem | null>(null);
 
+const SSE_MAX_CONSECUTIVE_ERRORS = 2;
+
 const triggerPollUntil = ref(0);
 let pollTimer: number | null = null;
+let eventSource: EventSource | null = null;
+let sseConsecutiveErrors = 0;
+const sseConnected = ref(false);
+const sseDegraded = ref(false);
 
 const hasInProgressLogs = computed(() =>
   logs.value.some((item) => item.status === "PENDING" || item.status === "UPLOADING")
@@ -77,6 +86,10 @@ function shouldKeepPolling(): boolean {
   if (document.hidden) {
     return false;
   }
+  // SSE 正常连接时无需轮询；仅在 SSE 降级或尚未连通且存在进行中任务时启用 3 秒静默轮询兜底
+  if (sseConnected.value && !sseDegraded.value) {
+    return false;
+  }
   return hasInProgressLogs.value || Date.now() < triggerPollUntil.value;
 }
 
@@ -103,15 +116,109 @@ function syncPolling() {
   }
 }
 
+function closeEventStream() {
+  if (eventSource) {
+    eventSource.close();
+    eventSource = null;
+  }
+  sseConnected.value = false;
+}
+
+function handleUploadStreamEvent(raw: string) {
+  let payload: UploadStreamEvent;
+  try {
+    payload = JSON.parse(raw) as UploadStreamEvent;
+  } catch {
+    return;
+  }
+  if (!payload?.type || !payload.logName) {
+    return;
+  }
+  if (payload.type === "PROGRESS" && payload.progress) {
+    const idx = logs.value.findIndex((item) => item.name === payload.logName);
+    if (idx >= 0) {
+      logs.value[idx] = {
+        ...logs.value[idx],
+        status: "UPLOADING",
+        progress: payload.progress,
+      };
+      if (detailModalVisible.value && activeLog.value?.name === payload.logName) {
+        activeLog.value = logs.value[idx];
+      }
+    } else if (page.value === 1) {
+      fetchLogs(true);
+    }
+    return;
+  }
+  // CREATED 或 COMPLETED 事件拉取最新一页数据以同步完整字段（耗时、远端路径、错误详情等）
+  fetchLogs(true);
+}
+
+function connectEventStream() {
+  if (document.hidden || typeof EventSource === "undefined") {
+    sseDegraded.value = true;
+    syncPolling();
+    return;
+  }
+  if (eventSource) {
+    return;
+  }
+  try {
+    const es = new EventSource(UPLOAD_EVENTS_URL);
+    eventSource = es;
+
+    es.onopen = () => {
+      sseConsecutiveErrors = 0;
+      sseConnected.value = true;
+      sseDegraded.value = false;
+      stopPolling();
+    };
+
+    es.addEventListener("upload-event", (event: MessageEvent) => {
+      sseConsecutiveErrors = 0;
+      sseConnected.value = true;
+      sseDegraded.value = false;
+      handleUploadStreamEvent(event.data);
+    });
+
+    es.onerror = () => {
+      sseConnected.value = false;
+      sseConsecutiveErrors += 1;
+      if (sseConsecutiveErrors >= SSE_MAX_CONSECUTIVE_ERRORS) {
+        closeEventStream();
+        sseDegraded.value = true;
+        syncPolling();
+      }
+    };
+  } catch {
+    sseDegraded.value = true;
+    syncPolling();
+  }
+}
+
+function formatProgressText(progress?: UploadProgress | null): string {
+  if (!progress) {
+    return "";
+  }
+  if (progress.stage === "UPLOADING_SLICES" && progress.totalParts > 0) {
+    return `${progress.message} · ${progress.percent}%`;
+  }
+  if (progress.stage === "MERGING") {
+    return `${progress.message} ${progress.percent}%`;
+  }
+  return progress.message || `${progress.percent}%`;
+}
+
 function handleVisibilityChange() {
   if (document.hidden) {
+    closeEventStream();
     stopPolling();
     return;
   }
-  if (hasInProgressLogs.value || Date.now() < triggerPollUntil.value) {
-    fetchLogs(true);
-    syncPolling();
-  }
+  sseDegraded.value = false;
+  sseConsecutiveErrors = 0;
+  connectEventStream();
+  fetchLogs(true);
 }
 
 async function fetchLogs(silent = false) {
@@ -287,9 +394,11 @@ function statusTheme(status: UploadStatus): "primary" | "danger" | "secondary" |
 onMounted(() => {
   document.addEventListener("visibilitychange", handleVisibilityChange);
   fetchLogs();
+  connectEventStream();
 });
 
 onUnmounted(() => {
+  closeEventStream();
   stopPolling();
   document.removeEventListener("visibilitychange", handleVisibilityChange);
 });
@@ -410,9 +519,20 @@ onUnmounted(() => {
                 {{ item.remotePath || "-" }}
               </td>
               <td>
-                <VTag :theme="statusTheme(item.status)">
-                  {{ statusLabel(item.status) }}
-                </VTag>
+                <div class="status-cell">
+                  <VTag :theme="statusTheme(item.status)">
+                    {{ statusLabel(item.status) }}
+                  </VTag>
+                  <div v-if="item.status === 'UPLOADING' && item.progress" class="slice-progress">
+                    <div class="progress-track">
+                      <div
+                        class="progress-fill"
+                        :style="{ width: `${Math.min(100, Math.max(0, item.progress.percent))}%` }"
+                      />
+                    </div>
+                    <span class="progress-text">{{ formatProgressText(item.progress) }}</span>
+                  </div>
+                </div>
               </td>
               <td>{{ item.retryCount ?? 0 }}</td>
               <td>{{ formatDuration(item.durationMs) }}</td>
@@ -497,9 +617,23 @@ onUnmounted(() => {
         </div>
         <div class="detail-row">
           <span class="detail-label">上传状态</span>
-          <VTag :theme="statusTheme(activeLog.status)">
-            {{ statusLabel(activeLog.status) }}
-          </VTag>
+          <div class="detail-status-wrap">
+            <VTag :theme="statusTheme(activeLog.status)">
+              {{ statusLabel(activeLog.status) }}
+            </VTag>
+            <div
+              v-if="activeLog.status === 'UPLOADING' && activeLog.progress"
+              class="slice-progress detail-progress"
+            >
+              <div class="progress-track">
+                <div
+                  class="progress-fill"
+                  :style="{ width: `${Math.min(100, Math.max(0, activeLog.progress.percent))}%` }"
+                />
+              </div>
+              <span class="progress-text">{{ formatProgressText(activeLog.progress) }}</span>
+            </div>
+          </div>
         </div>
         <div class="detail-row">
           <span class="detail-label">文件大小 / 重试次数</span>
@@ -774,5 +908,54 @@ onUnmounted(() => {
   word-break: break-word;
   font-size: 12px;
   color: #7f1d1d;
+}
+
+.status-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+
+.detail-status-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.slice-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 132px;
+}
+
+.detail-progress {
+  width: 240px;
+}
+
+.progress-track {
+  width: 100%;
+  height: 4px;
+  background: #e5e7eb;
+  border-radius: 9999px;
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  background: #111827;
+  border-radius: 9999px;
+  transition: width 0.25s ease;
+}
+
+.progress-text {
+  font-size: 11px;
+  color: #6b7280;
+  line-height: 1.3;
+  white-space: nowrap;
 }
 </style>

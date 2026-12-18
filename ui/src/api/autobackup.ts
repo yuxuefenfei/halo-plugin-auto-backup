@@ -1,6 +1,7 @@
 import axios from "axios";
 
 const API_BASE = "/apis/autobackup.wangwenzhu.cn/v1alpha1";
+export const UPLOAD_EVENTS_URL = `${API_BASE}/upload-logs/events`;
 
 export type StorageChannelType = "BAIDU_NETDISK";
 export type UploadStatus = "PENDING" | "UPLOADING" | "SUCCESS" | "FAILED";
@@ -56,6 +57,24 @@ export interface ConnectionTestResult {
   accountInfo: string;
 }
 
+export interface UploadProgress {
+  stage: string;
+  completedParts: number;
+  totalParts: number;
+  uploadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  message: string;
+}
+
+export interface UploadStreamEvent {
+  type: "CREATED" | "PROGRESS" | "COMPLETED";
+  logName: string;
+  status: UploadStatus;
+  progress?: UploadProgress | null;
+  timestamp?: string;
+}
+
 export interface UploadLogItem {
   name: string;
   batchId: string;
@@ -74,6 +93,7 @@ export interface UploadLogItem {
   errorMessage?: string | null;
   cleanedRemoteCount: number;
   localFileExists: boolean;
+  progress?: UploadProgress | null;
 }
 
 export interface ListResult<T> {

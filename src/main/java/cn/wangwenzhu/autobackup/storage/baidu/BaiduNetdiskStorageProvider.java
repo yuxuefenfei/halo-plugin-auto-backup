@@ -8,6 +8,8 @@ import cn.wangwenzhu.autobackup.storage.SecretMasker;
 import cn.wangwenzhu.autobackup.storage.StorageChannelType;
 import cn.wangwenzhu.autobackup.storage.StorageException;
 import cn.wangwenzhu.autobackup.storage.StorageUploadResult;
+import cn.wangwenzhu.autobackup.storage.UploadProgress;
+import java.util.function.Consumer;
 import java.nio.file.Path;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
@@ -80,6 +82,12 @@ public class BaiduNetdiskStorageProvider implements BackupStorageProvider {
 
     @Override
     public Mono<StorageUploadResult> uploadFile(Path localFile, String remoteFilename) {
+        return uploadFile(localFile, remoteFilename, null);
+    }
+
+    @Override
+    public Mono<StorageUploadResult> uploadFile(Path localFile, String remoteFilename,
+        Consumer<UploadProgress> progressListener) {
         return fetchConfig()
             .flatMap(config -> {
                 String remotePath;
@@ -90,7 +98,8 @@ public class BaiduNetdiskStorageProvider implements BackupStorageProvider {
                         "BAIDU_INVALID_CONFIG", e.getMessage()));
                 }
                 return oauthService.getValidAccessToken()
-                    .flatMap(token -> netdiskClient.uploadFileChunked(token, localFile, remotePath));
+                    .flatMap(token -> netdiskClient.uploadFileChunked(
+                        token, localFile, remotePath, progressListener));
             });
     }
 

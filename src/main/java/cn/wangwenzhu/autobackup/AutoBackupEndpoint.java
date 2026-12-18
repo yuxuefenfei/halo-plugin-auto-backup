@@ -8,6 +8,10 @@ import cn.wangwenzhu.autobackup.storage.ConnectionTestResult;
 import cn.wangwenzhu.autobackup.storage.SecretMasker;
 import cn.wangwenzhu.autobackup.storage.StorageChannelType;
 import cn.wangwenzhu.autobackup.storage.StorageException;
+import cn.wangwenzhu.autobackup.storage.UploadProgress;
+import cn.wangwenzhu.autobackup.storage.UploadProgressHub;
+import org.springframework.http.MediaType;
+import org.springframework.http.codec.ServerSentEvent;
 import cn.wangwenzhu.autobackup.storage.baidu.BaiduNetdiskConfigService;
 import cn.wangwenzhu.autobackup.storage.baidu.BaiduNetdiskStorageProvider;
 import cn.wangwenzhu.autobackup.storage.baidu.BaiduOAuthService;
@@ -44,6 +48,7 @@ public class AutoBackupEndpoint implements CustomEndpoint {
     private final BaiduNetdiskStorageProvider baiduStorageProvider;
     private final UploadLogService uploadLogService;
     private final BackupUploadOrchestrator orchestrator;
+    private final UploadProgressHub progressHub;
     private final AutoBackupTask autoBackupTask;
 
 
@@ -67,7 +72,8 @@ public class AutoBackupEndpoint implements CustomEndpoint {
         String errorCode,
         String errorMessage,
         Integer cleanedRemoteCount,
-        boolean localFileExists
+        boolean localFileExists,
+        UploadProgress progress
     ) {
     }
 
@@ -131,6 +137,10 @@ public class AutoBackupEndpoint implements CustomEndpoint {
                     .tag(API_TAG)
                     .response(Builder.responseBuilder()
                         .implementation(ListResult.generateGenericClass(UploadLogItemVo.class))))
+            .GET("/upload-logs/events", this::streamUploadEvents,
+                builder -> builder.operationId("streamBackupUploadEvents")
+                    .description("Stream real-time upload status and slice progress events via SSE")
+                    .tag(API_TAG))
             .POST("/upload-logs/{name}/retry", this::retryUploadLog,
                 builder -> builder.operationId("retryBackupUploadLog")
                     .description("Retry a failed backup upload log record")
@@ -209,6 +219,14 @@ public class AutoBackupEndpoint implements CustomEndpoint {
             .onErrorResume(this::handleError);
     }
 
+    private Mono<ServerResponse> streamUploadEvents(ServerRequest request) {
+        return ServerResponse.ok()
+            .contentType(MediaType.TEXT_EVENT_STREAM)
+            .header("Cache-Control", "no-cache")
+            .header("X-Accel-Buffering", "no")
+            .body(progressHub.subscribe(), ServerSentEvent.class);
+    }
+
     private Mono<ServerResponse> listUploadLogs(ServerRequest request) {
         int page = parseIntParam(request, "page", 1);
         int size = parseIntParam(request, "size", 20);
@@ -268,7 +286,9 @@ public class AutoBackupEndpoint implements CustomEndpoint {
             spec.getErrorCode(),
             SecretMasker.sanitize(spec.getErrorMessage()),
             spec.getCleanedRemoteCount(),
-            localExists
+            localExists,
+            (spec.getStatus() == UploadStatus.UPLOADING || spec.getStatus() == UploadStatus.PENDING)
+                ? progressHub.getProgress(name) : null
         );
     }
 

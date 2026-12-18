@@ -10,12 +10,11 @@ import reactor.test.StepVerifier;
 class UploadProgressHubTest {
 
     @Test
-    void publishLifecycle_emitsSseEventsAndClearsSnapshotOnComplete() {
+    void publishLifecycle_emitsDomainEventsAndClearsSnapshotOnComplete() {
         UploadProgressHub hub = new UploadProgressHub();
         String logName = "upload-log-demo";
 
-        StepVerifier.create(hub.subscribe().take(4))
-            .assertNext(sse -> assertThat(sse.comment()).isEqualTo("connected"))
+        StepVerifier.create(hub.subscribe().take(3))
             .then(() -> {
                 hub.publishCreated(logName, UploadStatus.UPLOADING);
                 hub.publishProgress(logName, UploadProgress.uploadingSlice(
@@ -24,22 +23,20 @@ class UploadProgressHubTest {
                 assertThat(hub.getProgress(logName).completedParts()).isEqualTo(2);
                 hub.publishCompleted(logName, UploadStatus.SUCCESS);
             })
-            .assertNext(sse -> {
-                assertThat(sse.event()).isEqualTo("upload-event");
-                assertThat(sse.data()).isNotNull();
-                assertThat(sse.data().type()).isEqualTo(UploadProgressHub.EVENT_CREATED);
-                assertThat(sse.data().logName()).isEqualTo(logName);
+            .assertNext(event -> {
+                assertThat(event.type()).isEqualTo(UploadProgressHub.EVENT_CREATED);
+                assertThat(event.logName()).isEqualTo(logName);
+                assertThat(event.status()).isEqualTo(UploadStatus.UPLOADING);
             })
-            .assertNext(sse -> {
-                assertThat(sse.data()).isNotNull();
-                assertThat(sse.data().type()).isEqualTo(UploadProgressHub.EVENT_PROGRESS);
-                assertThat(sse.data().progress().completedParts()).isEqualTo(2);
-                assertThat(sse.data().progress().totalParts()).isEqualTo(5);
+            .assertNext(event -> {
+                assertThat(event.type()).isEqualTo(UploadProgressHub.EVENT_PROGRESS);
+                assertThat(event.progress()).isNotNull();
+                assertThat(event.progress().completedParts()).isEqualTo(2);
+                assertThat(event.progress().totalParts()).isEqualTo(5);
             })
-            .assertNext(sse -> {
-                assertThat(sse.data()).isNotNull();
-                assertThat(sse.data().type()).isEqualTo(UploadProgressHub.EVENT_COMPLETED);
-                assertThat(sse.data().status()).isEqualTo(UploadStatus.SUCCESS);
+            .assertNext(event -> {
+                assertThat(event.type()).isEqualTo(UploadProgressHub.EVENT_COMPLETED);
+                assertThat(event.status()).isEqualTo(UploadStatus.SUCCESS);
             })
             .expectComplete()
             .verify(Duration.ofSeconds(3));

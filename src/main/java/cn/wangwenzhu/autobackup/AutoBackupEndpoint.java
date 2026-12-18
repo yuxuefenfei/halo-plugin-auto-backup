@@ -6,9 +6,10 @@ import cn.wangwenzhu.autobackup.log.UploadStatus;
 import cn.wangwenzhu.autobackup.storage.BackupUploadOrchestrator;
 import cn.wangwenzhu.autobackup.storage.SecretMasker;
 import cn.wangwenzhu.autobackup.storage.StorageChannelType;
-import cn.wangwenzhu.autobackup.storage.StorageException;
 import cn.wangwenzhu.autobackup.storage.UploadProgress;
 import cn.wangwenzhu.autobackup.storage.UploadProgressHub;
+import java.nio.file.Files;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -17,18 +18,19 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springdoc.core.fn.builders.apiresponse.Builder;
 import org.springdoc.webflux.core.fn.SpringdocRouteBuilder;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.server.RouterFunction;
 import org.springframework.web.reactive.function.server.ServerRequest;
 import org.springframework.web.reactive.function.server.ServerResponse;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 import run.halo.app.core.extension.endpoint.CustomEndpoint;
 import run.halo.app.extension.GroupVersion;
 import run.halo.app.extension.ListResult;
+import run.halo.app.infra.BackupRootGetter;
 import run.halo.app.migration.Backup;
 
 @Slf4j
@@ -37,11 +39,13 @@ import run.halo.app.migration.Backup;
 public class AutoBackupEndpoint implements CustomEndpoint {
 
     private static final String API_TAG = "AutoBackupV1alpha1Console";
+    private static final Duration SSE_HEARTBEAT_INTERVAL = Duration.ofSeconds(15);
 
     private final BaseConfigService baseConfigService;
     private final UploadLogService uploadLogService;
     private final BackupUploadOrchestrator orchestrator;
     private final UploadProgressHub progressHub;
+    private final BackupRootGetter backupRootGetter;
     private final AutoBackupTask autoBackupTask;
 
     public record UploadLogItemVo(
@@ -119,7 +123,7 @@ public class AutoBackupEndpoint implements CustomEndpoint {
     private Mono<ServerResponse> getBaseConfig(ServerRequest request) {
         return baseConfigService.getConfig()
             .flatMap(cfg -> ServerResponse.ok().bodyValue(cfg))
-            .onErrorResume(this::handleError);
+            .onErrorResume(EndpointErrorSupport::handleError);
     }
 
     private Mono<ServerResponse> updateBaseConfig(ServerRequest request) {
@@ -130,15 +134,31 @@ public class AutoBackupEndpoint implements CustomEndpoint {
                 autoBackupTask.rescheduleTask(false);
             })
             .flatMap(cfg -> ServerResponse.ok().bodyValue(cfg))
-            .onErrorResume(this::handleError);
+            .onErrorResume(EndpointErrorSupport::handleError);
     }
 
     private Mono<ServerResponse> streamUploadEvents(ServerRequest request) {
+        ServerSentEvent<UploadProgressHub.UploadEvent> connected =
+            ServerSentEvent.<UploadProgressHub.UploadEvent>builder()
+                .comment("connected")
+                .build();
+        Flux<ServerSentEvent<UploadProgressHub.UploadEvent>> heartbeats =
+            Flux.interval(SSE_HEARTBEAT_INTERVAL)
+                .map(tick -> ServerSentEvent.<UploadProgressHub.UploadEvent>builder()
+                    .comment("keepalive")
+                    .build());
+        Flux<ServerSentEvent<UploadProgressHub.UploadEvent>> events = progressHub.subscribe()
+            .map(event -> ServerSentEvent.<UploadProgressHub.UploadEvent>builder(event)
+                .event("upload-event")
+                .build());
+        Flux<ServerSentEvent<UploadProgressHub.UploadEvent>> stream =
+            Flux.concat(Flux.just(connected), Flux.merge(events, heartbeats));
+
         return ServerResponse.ok()
             .contentType(MediaType.TEXT_EVENT_STREAM)
             .header("Cache-Control", "no-cache")
             .header("X-Accel-Buffering", "no")
-            .body(progressHub.subscribe(), ServerSentEvent.class);
+            .body(stream, ServerSentEvent.class);
     }
 
     private Mono<ServerResponse> listUploadLogs(ServerRequest request) {
@@ -156,7 +176,7 @@ public class AutoBackupEndpoint implements CustomEndpoint {
                     result.getTotal(), items);
             }).subscribeOn(Schedulers.boundedElastic()))
             .flatMap(voResult -> ServerResponse.ok().bodyValue(voResult))
-            .onErrorResume(this::handleError);
+            .onErrorResume(EndpointErrorSupport::handleError);
     }
 
     private Mono<ServerResponse> retryUploadLog(ServerRequest request) {
@@ -165,7 +185,7 @@ public class AutoBackupEndpoint implements CustomEndpoint {
             .flatMap(logRecord -> Mono.fromCallable(() -> toLogVo(logRecord))
                 .subscribeOn(Schedulers.boundedElastic()))
             .flatMap(vo -> ServerResponse.accepted().bodyValue(vo))
-            .onErrorResume(this::handleError);
+            .onErrorResume(EndpointErrorSupport::handleError);
     }
 
     private Mono<ServerResponse> triggerBackupAndUpload(ServerRequest request) {
@@ -175,14 +195,14 @@ public class AutoBackupEndpoint implements CustomEndpoint {
                 "backupName", backup.getMetadata().getName(),
                 "message", "已触发备份任务，打包完成后将自动执行云端上传"
             )))
-            .onErrorResume(this::handleError);
+            .onErrorResume(EndpointErrorSupport::handleError);
     }
 
     private UploadLogItemVo toLogVo(BackupUploadLog record) {
         BackupUploadLog.Spec spec = record.getSpec() != null
             ? record.getSpec() : new BackupUploadLog.Spec();
         String name = record.getMetadata() != null ? record.getMetadata().getName() : "";
-        boolean localExists = orchestrator.isLocalBackupFileExists(spec.getBackupFilename());
+        boolean localExists = isLocalBackupFileExists(spec.getBackupFilename());
         return new UploadLogItemVo(
             name,
             spec.getBatchId(),
@@ -206,25 +226,11 @@ public class AutoBackupEndpoint implements CustomEndpoint {
         );
     }
 
-    private Mono<ServerResponse> handleError(Throwable err) {
-        var code = switch (err) {
-            case StorageException se when se.getErrorCode() != null -> se.getErrorCode();
-            default -> "INTERNAL_ERROR";
-        };
-        var message = SecretMasker.sanitize(
-            err.getMessage() != null ? err.getMessage() : "请求处理失败");
-        var status = switch (err) {
-            case StorageException se when "UPLOAD_ALREADY_IN_PROGRESS".equals(se.getErrorCode()) ->
-                HttpStatus.CONFLICT;
-            case StorageException ignored -> HttpStatus.BAD_REQUEST;
-            default -> HttpStatus.INTERNAL_SERVER_ERROR;
-        };
-        log.warn("Admin API error code={} status={} message={}", code, status.value(), message);
-        return ServerResponse.status(status)
-            .bodyValue(Map.of(
-                "errorCode", code,
-                "message", message
-            ));
+    private boolean isLocalBackupFileExists(String filename) {
+        if (filename == null || filename.isBlank()) {
+            return false;
+        }
+        return Files.isRegularFile(backupRootGetter.get().resolve(filename));
     }
 
     private int parseIntParam(ServerRequest request, String name, int defaultVal) {

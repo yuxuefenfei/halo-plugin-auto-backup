@@ -1,6 +1,5 @@
 package cn.wangwenzhu.autobackup;
 
-import cn.wangwenzhu.autobackup.storage.StorageException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.HashMap;
@@ -29,7 +28,6 @@ public class BaseConfigService {
     private final ObjectMapper objectMapper = new ObjectMapper()
         .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
-
     public static AutoBackupConfig defaultConfig() {
         AutoBackupConfig cfg = new AutoBackupConfig("DAY", 3, 5);
         cfg.setMaxUploadLogCount(200);
@@ -45,7 +43,7 @@ public class BaseConfigService {
 
     public Mono<AutoBackupConfig> updateConfig(AutoBackupConfig req) {
         if (req == null) {
-            return Mono.error(StorageException.nonRetryable("INVALID_REQUEST", "基本设置不能为空"));
+            return Mono.error(new IllegalArgumentException("基本设置不能为空"));
         }
         AutoBackupConfig normalized = normalize(req);
         String serialized = serialize(normalized);
@@ -96,8 +94,7 @@ public class BaseConfigService {
         try {
             return objectMapper.writeValueAsString(config);
         } catch (Exception e) {
-            throw StorageException.nonRetryable("CONFIG_SERIALIZE_ERROR",
-                "序列化基本设置失败: " + e.getMessage());
+            throw new IllegalStateException("序列化基本设置失败: " + e.getMessage(), e);
         }
     }
 }

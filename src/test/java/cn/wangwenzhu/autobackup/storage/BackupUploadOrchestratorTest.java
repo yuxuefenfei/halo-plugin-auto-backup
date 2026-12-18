@@ -113,7 +113,7 @@ class BackupUploadOrchestratorTest {
 
         BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
             List.of(failingProvider), uploadLogService, backupRootGetter, maxLogCountSupplier,
-            3, Duration.ofMillis(5), 1, new UploadProgressHub());
+            3, Duration.ofMillis(5), 1, new UploadProgressHub(), new RemoteBackupRetentionCleaner());
 
         List<BackupUploadLog> results = orchestrator.uploadBackup(
             completedBackup("backup-1", file.getFileName().toString())).block();
@@ -150,7 +150,7 @@ class BackupUploadOrchestratorTest {
 
         BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
             List.of(provider), uploadLogService, backupRootGetter, maxLogCountSupplier,
-            3, Duration.ofMillis(5), 1, new UploadProgressHub());
+            3, Duration.ofMillis(5), 1, new UploadProgressHub(), new RemoteBackupRetentionCleaner());
 
         List<BackupUploadLog> results = orchestrator.uploadBackup(
             completedBackup("backup-2", file.getFileName().toString())).block();
@@ -190,7 +190,7 @@ class BackupUploadOrchestratorTest {
 
         BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
             List.of(provider), uploadLogService, backupRootGetter, maxLogCountSupplier,
-            3, Duration.ofMillis(5), 1, new UploadProgressHub());
+            3, Duration.ofMillis(5), 1, new UploadProgressHub(), new RemoteBackupRetentionCleaner());
 
         List<BackupUploadLog> results = orchestrator.uploadBackup(
             completedBackup("backup-3", file.getFileName().toString())).block();
@@ -215,7 +215,7 @@ class BackupUploadOrchestratorTest {
 
         assertThatThrownBy(() -> new BackupUploadOrchestrator(
             List.of(first, duplicate), uploadLogService, backupRootGetter,
-            maxLogCountSupplier, 0, Duration.ofMillis(5), 0, new UploadProgressHub()))
+            maxLogCountSupplier, 0, Duration.ofMillis(5), 0, new UploadProgressHub(), new RemoteBackupRetentionCleaner()))
             .isInstanceOf(IllegalStateException.class)
             .hasMessageContaining("Duplicate BackupStorageProvider");
     }
@@ -234,7 +234,7 @@ class BackupUploadOrchestratorTest {
 
         BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
             List.of(), uploadLogService, backupRootGetter, maxLogCountSupplier,
-            3, Duration.ofMillis(5), 1, new UploadProgressHub());
+            3, Duration.ofMillis(5), 1, new UploadProgressHub(), new RemoteBackupRetentionCleaner());
 
         StepVerifier.create(orchestrator.retryUpload("log-missing-file"))
             .expectErrorSatisfies(err -> {
@@ -270,7 +270,7 @@ class BackupUploadOrchestratorTest {
 
         BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
             List.of(slowProvider), uploadLogService, backupRootGetter, maxLogCountSupplier,
-            0, Duration.ofMillis(5), 0, new UploadProgressHub());
+            0, Duration.ofMillis(5), 0, new UploadProgressHub(), new RemoteBackupRetentionCleaner());
 
         BackupUploadLog accepted = orchestrator.retryUpload("log-failed-async").block();
         assertThat(accepted).isNotNull();

@@ -1,18 +1,16 @@
 package cn.wangwenzhu.autobackup.storage;
 
 import cn.wangwenzhu.autobackup.log.UploadStatus;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.ConcurrentHashMap;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Sinks;
 
 /**
- * 上传进度与状态事件广播中心（纯内存）。
- * 为 SSE 订阅方推送实时分片进度与终态变更，同时向列表接口提供进行中任务的最新进度快照。
+ * 上传进度与状态事件广播中心（纯内存领域事件流）。
+ * 维护进行中任务的最新进度快照，并向订阅方广播创建、分片进度与终态事件；SSE 帧包装与心跳由端点层负责。
  */
 @Slf4j
 @Component
@@ -21,8 +19,6 @@ public class UploadProgressHub {
     public static final String EVENT_CREATED = "CREATED";
     public static final String EVENT_PROGRESS = "PROGRESS";
     public static final String EVENT_COMPLETED = "COMPLETED";
-
-    private static final Duration HEARTBEAT_INTERVAL = Duration.ofSeconds(15);
 
     private final ConcurrentHashMap<String, UploadProgress> activeProgress = new ConcurrentHashMap<>();
     private final Sinks.Many<UploadEvent> sink = Sinks.many().multicast().directBestEffort();
@@ -61,12 +57,6 @@ public class UploadProgressHub {
         emit(new UploadEvent(EVENT_COMPLETED, logName, finalStatus, null, Instant.now()));
     }
 
-    public void clear(String logName) {
-        if (logName != null) {
-            activeProgress.remove(logName);
-        }
-    }
-
     public UploadProgress getProgress(String logName) {
         if (logName == null || logName.isBlank()) {
             return null;
@@ -75,21 +65,10 @@ public class UploadProgressHub {
     }
 
     /**
-     * 订阅上传事件流：连接建立立即输出一条注释帧促发反代刷新响应头，随后每 15 秒发送保活心跳。
+     * 订阅纯领域上传事件流。
      */
-    public Flux<ServerSentEvent<UploadEvent>> subscribe() {
-        ServerSentEvent<UploadEvent> connected = ServerSentEvent.<UploadEvent>builder()
-            .comment("connected")
-            .build();
-        Flux<ServerSentEvent<UploadEvent>> heartbeats = Flux.interval(HEARTBEAT_INTERVAL)
-            .map(tick -> ServerSentEvent.<UploadEvent>builder()
-                .comment("keepalive")
-                .build());
-        Flux<ServerSentEvent<UploadEvent>> events = sink.asFlux()
-            .map(event -> ServerSentEvent.<UploadEvent>builder(event)
-                .event("upload-event")
-                .build());
-        return Flux.concat(Flux.just(connected), Flux.merge(events, heartbeats));
+    public Flux<UploadEvent> subscribe() {
+        return sink.asFlux();
     }
 
     private void emit(UploadEvent event) {

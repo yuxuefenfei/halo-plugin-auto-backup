@@ -1,14 +1,11 @@
 package cn.wangwenzhu.autobackup.storage.baidu;
 
+import cn.wangwenzhu.autobackup.EndpointErrorSupport;
 import cn.wangwenzhu.autobackup.storage.ConnectionTestResult;
-import cn.wangwenzhu.autobackup.storage.SecretMasker;
-import cn.wangwenzhu.autobackup.storage.StorageException;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springdoc.core.fn.builders.apiresponse.Builder;
 import org.springdoc.webflux.core.fn.SpringdocRouteBuilder;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.server.RouterFunction;
 import org.springframework.web.reactive.function.server.ServerRequest;
@@ -20,7 +17,6 @@ import run.halo.app.extension.GroupVersion;
 /**
  * 百度网盘渠道专属管理端接口，与通用自动备份端点解耦，共享同一 API GroupVersion。
  */
-@Slf4j
 @Component
 @RequiredArgsConstructor
 public class BaiduNetdiskEndpoint implements CustomEndpoint {
@@ -78,21 +74,21 @@ public class BaiduNetdiskEndpoint implements CustomEndpoint {
     private Mono<ServerResponse> getBaiduConfig(ServerRequest request) {
         return baiduConfigService.getMaskedConfig()
             .flatMap(cfg -> ServerResponse.ok().bodyValue(cfg))
-            .onErrorResume(this::handleError);
+            .onErrorResume(EndpointErrorSupport::handleError);
     }
 
     private Mono<ServerResponse> updateBaiduConfig(ServerRequest request) {
         return request.bodyToMono(BaiduNetdiskConfigService.UpdateBaiduConfigRequest.class)
             .flatMap(baiduConfigService::updateConfig)
             .flatMap(cfg -> ServerResponse.ok().bodyValue(cfg))
-            .onErrorResume(this::handleError);
+            .onErrorResume(EndpointErrorSupport::handleError);
     }
 
     private Mono<ServerResponse> getBaiduAuthUrl(ServerRequest request) {
         String appKeyOverride = request.queryParam("appKey").orElse(null);
         return baiduOAuthService.buildAuthorizeUrl(appKeyOverride)
             .flatMap(url -> ServerResponse.ok().bodyValue(Map.of("authorizeUrl", url)))
-            .onErrorResume(this::handleError);
+            .onErrorResume(EndpointErrorSupport::handleError);
     }
 
     private Mono<ServerResponse> exchangeBaiduAuthCode(ServerRequest request) {
@@ -100,37 +96,19 @@ public class BaiduNetdiskEndpoint implements CustomEndpoint {
             .flatMap(body -> baiduOAuthService.exchangeAuthorizationCode(
                 body != null ? body.code() : null))
             .flatMap(status -> ServerResponse.ok().bodyValue(status))
-            .onErrorResume(this::handleError);
+            .onErrorResume(EndpointErrorSupport::handleError);
     }
 
     private Mono<ServerResponse> getBaiduAuthStatus(ServerRequest request) {
         return baiduOAuthService.getAuthStatus()
             .flatMap(status -> ServerResponse.ok().bodyValue(status))
-            .onErrorResume(this::handleError);
+            .onErrorResume(EndpointErrorSupport::handleError);
     }
 
     private Mono<ServerResponse> testBaiduConnection(ServerRequest request) {
         return baiduStorageProvider.testConnection()
             .flatMap(result -> ServerResponse.ok().bodyValue(result))
-            .onErrorResume(this::handleError);
-    }
-
-    private Mono<ServerResponse> handleError(Throwable err) {
-        var code = switch (err) {
-            case StorageException se when se.getErrorCode() != null -> se.getErrorCode();
-            default -> "INTERNAL_ERROR";
-        };
-        var message = SecretMasker.sanitize(
-            err.getMessage() != null ? err.getMessage() : "请求处理失败");
-        var status = err instanceof StorageException
-            ? HttpStatus.BAD_REQUEST : HttpStatus.INTERNAL_SERVER_ERROR;
-        log.warn("Baidu Netdisk API error code={} status={} message={}",
-            code, status.value(), message);
-        return ServerResponse.status(status)
-            .bodyValue(Map.of(
-                "errorCode", code,
-                "message", message
-            ));
+            .onErrorResume(EndpointErrorSupport::handleError);
     }
 
     @Override

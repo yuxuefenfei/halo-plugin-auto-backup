@@ -11,7 +11,6 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -21,7 +20,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -42,9 +40,6 @@ import run.halo.app.migration.Backup;
 @Service
 public class BackupUploadOrchestrator {
 
-    public static final Pattern SAFE_BACKUP_FILE_PATTERN =
-        Pattern.compile("^(halo-backup-|halo-autobackup-).*\\.zip$");
-
     public static final int DEFAULT_MAX_RETRIES = 3;
     public static final Duration DEFAULT_INITIAL_BACKOFF = Duration.ofSeconds(2);
     public static final int DEFAULT_MAX_TOKEN_REFRESH_RETRIES = 1;
@@ -57,6 +52,7 @@ public class BackupUploadOrchestrator {
     private final Duration initialBackoff;
     private final int maxTokenRefreshRetries;
     private final UploadProgressHub progressHub;
+    private final RemoteBackupRetentionCleaner retentionCleaner;
     private final Set<String> inFlightKeys = ConcurrentHashMap.newKeySet();
 
     @Autowired
@@ -65,11 +61,12 @@ public class BackupUploadOrchestrator {
         UploadLogService uploadLogService,
         BackupRootGetter backupRootGetter,
         BaseConfigService baseConfigService,
-        UploadProgressHub progressHub) {
+        UploadProgressHub progressHub,
+        RemoteBackupRetentionCleaner retentionCleaner) {
         this(providers, uploadLogService, backupRootGetter,
             () -> baseConfigService.getConfig().map(AutoBackupConfig::getMaxUploadLogCount),
             DEFAULT_MAX_RETRIES, DEFAULT_INITIAL_BACKOFF, DEFAULT_MAX_TOKEN_REFRESH_RETRIES,
-            progressHub);
+            progressHub, retentionCleaner);
     }
 
     public BackupUploadOrchestrator(
@@ -80,7 +77,8 @@ public class BackupUploadOrchestrator {
         int maxRetries,
         Duration initialBackoff,
         int maxTokenRefreshRetries,
-        UploadProgressHub progressHub) {
+        UploadProgressHub progressHub,
+        RemoteBackupRetentionCleaner retentionCleaner) {
         this.providersByChannel = indexProviders(providers);
         this.uploadLogService = uploadLogService;
         this.backupRootGetter = backupRootGetter;
@@ -89,6 +87,8 @@ public class BackupUploadOrchestrator {
         this.initialBackoff = initialBackoff != null ? initialBackoff : DEFAULT_INITIAL_BACKOFF;
         this.maxTokenRefreshRetries = Math.max(0, maxTokenRefreshRetries);
         this.progressHub = progressHub != null ? progressHub : new UploadProgressHub();
+        this.retentionCleaner = retentionCleaner != null
+            ? retentionCleaner : new RemoteBackupRetentionCleaner();
     }
 
     private static Map<StorageChannelType, BackupStorageProvider> indexProviders(
@@ -286,14 +286,7 @@ public class BackupUploadOrchestrator {
         return (backupName != null ? backupName : "") + "::" + (channel != null ? channel.name() : "");
     }
 
-    public boolean isLocalBackupFileExists(String filename) {
-        if (filename == null || filename.isBlank()) {
-            return false;
-        }
-        return Files.isRegularFile(resolveLocalBackupPath(filename));
-    }
-
-    public Path resolveLocalBackupPath(String filename) {
+    private Path resolveLocalBackupPath(String filename) {
         return backupRootGetter.get().resolve(filename);
     }
 
@@ -375,7 +368,7 @@ public class BackupUploadOrchestrator {
         AtomicInteger retryCounter = new AtomicInteger(0);
         String remoteFilename = resolveRemoteFilename(backupFilename);
         return executeWithRetry(provider, localFile, remoteFilename, logName, retryCounter, 0, 0)
-            .flatMap(uploadResult -> cleanupOldRemoteBackups(provider, remoteFilename)
+            .flatMap(uploadResult -> retentionCleaner.cleanup(provider, remoteFilename)
                 .flatMap(cleanedCount -> {
                     Instant finishedAt = Instant.now();
                     long durationMs = Duration.between(startedAt, finishedAt).toMillis();
@@ -439,68 +432,6 @@ public class BackupUploadOrchestrator {
                 }
 
                 return Mono.error(err);
-            });
-    }
-
-    /**
-     * 仅在本次上传完全成功后按保留策略清理远端旧备份。
-     * 通过 SAFE_BACKUP_FILE_PATTERN 白名单严格限定只删除本插件命名的 zip 包，并显式排除刚上传的文件，防止误删网盘其他数据。
-     */
-    Mono<Integer> cleanupOldRemoteBackups(BackupStorageProvider provider,
-        String justUploadedFilename) {
-        return provider.getRetentionPolicy()
-            .defaultIfEmpty(RetentionPolicy.none())
-            .flatMap(policy -> {
-                if (policy.mode() == null || policy.mode() == RetentionPolicy.RetentionMode.NONE) {
-                    return Mono.just(0);
-                }
-                return provider.listFiles()
-                    .flatMap(files -> {
-                        List<RemoteBackupFile> matchedBackups = files.stream()
-                            .filter(f -> f != null && f.name() != null
-                                && SAFE_BACKUP_FILE_PATTERN.matcher(f.name()).matches())
-                            .sorted(Comparator.comparing(
-                                (RemoteBackupFile f) -> f.modifiedAt() != null
-                                    ? f.modifiedAt() : Instant.EPOCH).reversed())
-                            .toList();
-
-                        var toDelete = switch (policy.mode()) {
-                            case COUNT -> matchedBackups.stream()
-                                .skip(Math.max(1, policy.maxCount()))
-                                .filter(f -> !f.name().equals(justUploadedFilename))
-                                .toList();
-                            case DAYS -> {
-                                var cutoff = Instant.now()
-                                    .minus(Duration.ofDays(Math.max(1, policy.maxDays())));
-                                yield matchedBackups.stream()
-                                    .filter(f -> !f.name().equals(justUploadedFilename))
-                                    .filter(f -> f.modifiedAt() != null
-                                        && f.modifiedAt().isBefore(cutoff))
-                                    .toList();
-                            }
-                            case NONE -> List.<RemoteBackupFile>of();
-                        };
-
-                        if (toDelete.isEmpty()) {
-                            return Mono.just(0);
-                        }
-
-                        return Flux.fromIterable(toDelete)
-                            .concatMap(file -> provider.deleteFile(file.path())
-                                .thenReturn(1)
-                                .onErrorResume(err -> {
-                                    log.warn("Failed to delete old remote backup {} on {}: {}",
-                                        file.path(), provider.channelType(),
-                                        SecretMasker.sanitize(err.getMessage()));
-                                    return Mono.just(0);
-                                }))
-                            .reduce(0, Integer::sum);
-                    })
-                    .onErrorResume(err -> {
-                        log.warn("Remote backup cleanup skipped due to list error on {}: {}",
-                            provider.channelType(), SecretMasker.sanitize(err.getMessage()));
-                        return Mono.just(0);
-                    });
             });
     }
 

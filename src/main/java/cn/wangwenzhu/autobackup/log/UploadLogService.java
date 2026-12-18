@@ -12,7 +12,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
-import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import run.halo.app.extension.ListOptions;
 import run.halo.app.extension.ListResult;
@@ -34,7 +33,6 @@ public class UploadLogService {
     public static final int DEFAULT_MAX_LOG_COUNT = 200;
 
     private final ReactiveExtensionClient client;
-
 
     public Mono<BackupUploadLog> createLog(String batchId, String backupName,
         String backupFilename, long fileSize, StorageChannelType channel) {
@@ -107,6 +105,22 @@ public class UploadLogService {
         return client.listAll(BackupUploadLog.class, options, Sort.unsorted())
             .mapNotNull(item -> item.getSpec() != null ? item.getSpec().getBackupName() : null)
             .collect(java.util.stream.Collectors.toSet());
+    }
+
+    /**
+     * 查询指定备份尚处于 PENDING（等待打包）状态的预创建上传日志。
+     */
+    public Mono<List<BackupUploadLog>> findPendingLogsByBackupName(String backupName) {
+        if (backupName == null || backupName.isBlank()) {
+            return Mono.just(List.of());
+        }
+        Condition condition = Queries.and(
+            Queries.equal("spec.backupName", backupName),
+            Queries.equal("spec.status", UploadStatus.PENDING.name())
+        );
+        ListOptions options = ListOptions.builder().fieldQuery(condition).build();
+        return client.listAll(BackupUploadLog.class, options, Sort.unsorted())
+            .collectList();
     }
 
     /**

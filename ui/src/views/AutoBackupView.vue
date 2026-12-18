@@ -61,6 +61,10 @@ const hasInProgressLogs = computed(() =>
   logs.value.some((item) => item.status === "PENDING" || item.status === "UPLOADING")
 );
 
+const hasPackingLogs = computed(() =>
+  logs.value.some((item) => item.status === "PENDING")
+);
+
 const channelOptions = [
   { label: "全部", value: "" },
   { label: "百度网盘", value: "BAIDU_NETDISK" },
@@ -150,7 +154,7 @@ function handleUploadStreamEvent(raw: string) {
     }
     return;
   }
-  // CREATED 或 COMPLETED 事件拉取最新一页数据以同步完整字段（耗时、远端路径、错误详情等）
+  // CREATED 或 COMPLETED 事件拉取最新一页数据以同步完整字段（文件名、耗时、远端路径、错误详情等）
   fetchLogs(true);
 }
 
@@ -285,10 +289,8 @@ async function handleTriggerNow() {
       selectedStatus.value = "";
     }
     triggerPollUntil.value = Date.now() + TRIGGER_POLL_WINDOW_MS;
+    await fetchLogs(true);
     syncPolling();
-    window.setTimeout(() => {
-      fetchLogs(true);
-    }, 1500);
   } catch (err) {
     Toast.error(extractErrorMessage(err, "触发备份并上传失败"));
   } finally {
@@ -298,7 +300,11 @@ async function handleTriggerNow() {
 
 async function handleRetry(item: UploadLogItem) {
   if (!item.localFileExists) {
-    Toast.warning("对应本地备份文件已被清理，无法重新上传");
+    Toast.warning(
+      item.backupFilename
+        ? "对应本地备份文件已被清理，无法重新上传"
+        : "该记录尚未生成本地备份文件，无法重新上传"
+    );
     return;
   }
   retryingName.value = item.name;
@@ -328,6 +334,10 @@ function openDetail(item: UploadLogItem) {
   detailModalVisible.value = true;
 }
 
+function displayFilename(item: UploadLogItem): string {
+  return item.backupFilename || item.backupName || "-";
+}
+
 function formatBytes(bytes?: number | null): string {
   if (!bytes || bytes <= 0) {
     return "0 B";
@@ -340,6 +350,16 @@ function formatBytes(bytes?: number | null): string {
     idx += 1;
   }
   return `${value.toFixed(idx === 0 ? 0 : 2)} ${units[idx]}`;
+}
+
+function formatFileSize(item: UploadLogItem): string {
+  if (item.status === "PENDING" && (!item.fileSize || item.fileSize <= 0)) {
+    return "-";
+  }
+  if (!item.backupFilename && (!item.fileSize || item.fileSize <= 0)) {
+    return "-";
+  }
+  return formatBytes(item.fileSize);
 }
 
 function formatDuration(ms?: number | null): string {
@@ -363,7 +383,7 @@ function formatTime(iso?: string | null): string {
   return date.toLocaleString();
 }
 
-function statusLabel(status: UploadStatus): string {
+function statusLabel(status: UploadStatus, backupFilename?: string | null): string {
   switch (status) {
     case "SUCCESS":
       return "成功";
@@ -372,7 +392,7 @@ function statusLabel(status: UploadStatus): string {
     case "UPLOADING":
       return "上传中";
     case "PENDING":
-      return "等待中";
+      return backupFilename ? "等待中" : "等待打包";
     default:
       return status;
   }
@@ -389,6 +409,16 @@ function statusTheme(status: UploadStatus): "primary" | "danger" | "secondary" |
     default:
       return "default";
   }
+}
+
+function localArchiveStatusText(item: UploadLogItem): string {
+  if (item.status === "PENDING" && !item.backupFilename) {
+    return "等待 Halo 打包生成";
+  }
+  if (!item.backupFilename) {
+    return "未生成本地归档";
+  }
+  return item.localFileExists ? "本地文件仍存在（可重传）" : "本地文件已被清理";
 }
 
 onMounted(() => {
@@ -420,11 +450,16 @@ onUnmounted(() => {
       <template #header>
         <div class="card-toolbar">
           <div class="toolbar-left">
-            <VButton type="secondary" :loading="triggering" @click="handleTriggerNow">
+            <VButton
+              type="secondary"
+              :loading="triggering"
+              :disabled="triggering || hasPackingLogs"
+              @click="handleTriggerNow"
+            >
               <template #icon>
                 <IconUpload class="button-svg-icon" />
               </template>
-              立即备份并上传
+              {{ hasPackingLogs ? "正在打包备份..." : "立即备份并上传" }}
             </VButton>
           </div>
 
@@ -510,10 +545,10 @@ onUnmounted(() => {
           </thead>
           <tbody>
             <tr v-for="item in logs" :key="item.name">
-              <td class="mono-cell" :title="item.backupFilename">
-                {{ item.backupFilename }}
+              <td class="mono-cell" :title="displayFilename(item)">
+                {{ displayFilename(item) }}
               </td>
-              <td>{{ formatBytes(item.fileSize) }}</td>
+              <td>{{ formatFileSize(item) }}</td>
               <td>{{ item.channelDisplayName || item.channel }}</td>
               <td class="path-cell" :title="item.remotePath || ''">
                 {{ item.remotePath || "-" }}
@@ -521,7 +556,7 @@ onUnmounted(() => {
               <td>
                 <div class="status-cell">
                   <VTag :theme="statusTheme(item.status)">
-                    {{ statusLabel(item.status) }}
+                    {{ statusLabel(item.status, item.backupFilename) }}
                   </VTag>
                   <div v-if="item.status === 'UPLOADING' && item.progress" class="slice-progress">
                     <div class="progress-track">
@@ -544,7 +579,7 @@ onUnmounted(() => {
                     v-if="item.status === 'FAILED' && !item.localFileExists"
                     class="missing-tip"
                   >
-                    本地文件已清理
+                    {{ item.backupFilename ? "本地文件已清理" : "未生成归档" }}
                   </span>
                   <VDropdown>
                     <button type="button" class="icon-action-btn" title="更多操作">
@@ -559,7 +594,9 @@ onUnmounted(() => {
                       >
                         {{
                           !item.localFileExists
-                            ? "重新上传（本地文件已清理）"
+                            ? item.backupFilename
+                              ? "重新上传（本地文件已清理）"
+                              : "重新上传（未生成归档）"
                             : retryingName === item.name
                               ? "正在重新上传..."
                               : "重新上传"
@@ -605,7 +642,7 @@ onUnmounted(() => {
         </div>
         <div class="detail-row">
           <span class="detail-label">备份文件</span>
-          <code>{{ activeLog.backupFilename }}</code>
+          <code>{{ activeLog.backupFilename || "等待 Halo 打包生成..." }}</code>
         </div>
         <div class="detail-row">
           <span class="detail-label">存储渠道</span>
@@ -619,7 +656,7 @@ onUnmounted(() => {
           <span class="detail-label">上传状态</span>
           <div class="detail-status-wrap">
             <VTag :theme="statusTheme(activeLog.status)">
-              {{ statusLabel(activeLog.status) }}
+              {{ statusLabel(activeLog.status, activeLog.backupFilename) }}
             </VTag>
             <div
               v-if="activeLog.status === 'UPLOADING' && activeLog.progress"
@@ -638,7 +675,7 @@ onUnmounted(() => {
         <div class="detail-row">
           <span class="detail-label">文件大小 / 重试次数</span>
           <span>
-            {{ formatBytes(activeLog.fileSize) }} / 重试 {{ activeLog.retryCount ?? 0 }} 次
+            {{ formatFileSize(activeLog) }} / 重试 {{ activeLog.retryCount ?? 0 }} 次
           </span>
         </div>
         <div class="detail-row">
@@ -650,7 +687,7 @@ onUnmounted(() => {
         </div>
         <div class="detail-row">
           <span class="detail-label">本地归档状态</span>
-          <span>{{ activeLog.localFileExists ? "本地文件仍存在（可重传）" : "本地文件已被清理" }}</span>
+          <span>{{ localArchiveStatusText(activeLog) }}</span>
         </div>
         <div v-if="activeLog.errorCode || activeLog.errorMessage" class="detail-error">
           <div class="detail-error-title">

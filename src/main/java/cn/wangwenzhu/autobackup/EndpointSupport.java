@@ -31,7 +31,7 @@ public final class EndpointSupport {
         var message = SecretMasker.sanitize(
             err.getMessage() != null ? err.getMessage() : "请求处理失败");
         var status = switch (err) {
-            case StorageException se when "UPLOAD_ALREADY_IN_PROGRESS".equals(se.getErrorCode()) ->
+            case StorageException se when isConflictCode(se.getErrorCode()) ->
                 HttpStatus.CONFLICT;
             case StorageException ignored -> HttpStatus.BAD_REQUEST;
             case IllegalArgumentException ignored -> HttpStatus.BAD_REQUEST;
@@ -43,5 +43,10 @@ public final class EndpointSupport {
                 "errorCode", code,
                 "message", message
             ));
+    }
+
+    private static boolean isConflictCode(String errorCode) {
+        return "UPLOAD_ALREADY_IN_PROGRESS".equals(errorCode)
+            || "BACKUP_ALREADY_IN_PROGRESS".equals(errorCode);
     }
 }

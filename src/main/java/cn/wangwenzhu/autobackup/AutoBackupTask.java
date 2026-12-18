@@ -2,16 +2,23 @@ package cn.wangwenzhu.autobackup;
 
 import cn.wangwenzhu.autobackup.log.UploadLogService;
 import cn.wangwenzhu.autobackup.scheduled.AbstractReschedulingConfigurer;
+import cn.wangwenzhu.autobackup.storage.BackupUploadOrchestrator;
 import cn.wangwenzhu.autobackup.storage.BackupUploadReconciler;
+import cn.wangwenzhu.autobackup.storage.SecretMasker;
+import cn.wangwenzhu.autobackup.storage.StorageException;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.time.DateUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Sort;
 import org.springframework.scheduling.config.Task;
 import org.springframework.scheduling.config.TriggerTask;
@@ -35,48 +42,142 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
     private final ExtensionClient client;
     private final BaseConfigService baseConfigService;
     private final UploadLogService uploadLogService;
+    private final BackupUploadOrchestrator orchestrator;
+    private final Clock clock;
+    private final Object triggerLock = new Object();
 
+    @Autowired
     public AutoBackupTask(ExtensionClient client, BaseConfigService baseConfigService,
-        UploadLogService uploadLogService) {
+        UploadLogService uploadLogService, BackupUploadOrchestrator orchestrator) {
+        this(client, baseConfigService, uploadLogService, orchestrator, Clock.systemUTC());
+    }
+
+    AutoBackupTask(ExtensionClient client, BaseConfigService baseConfigService,
+        UploadLogService uploadLogService, BackupUploadOrchestrator orchestrator, Clock clock) {
         // 启动/重启插件时不立即抢跑执行备份，避免在 Scheme 与 Reconciler 就绪前触发，也避免升级插件时产生冗余备份
         super(false);
         this.client = client;
         this.baseConfigService = baseConfigService;
         this.uploadLogService = uploadLogService;
+        this.orchestrator = orchestrator;
+        this.clock = clock;
     }
 
     /**
      * 立即创建一个带插件托管标记的 Halo 备份任务，并顺带执行安全的本地旧备份清理。
-     * 这里只负责触发 Halo 打包；云端上传交由 BackupUploadReconciler 在 phase=SUCCEEDED 后异步分发，
-     * 避免定时任务线程被大文件上传阻塞。
+     * 创建前先拦截并发打包中的托管备份；随后为已启用存储渠道预创建 PENDING 日志，
+     * 再提交 Halo Backup，确保前端立即可见“等待打包”状态且与 Reconciler 零竞态。
      */
     public Backup triggerBackupNow() {
-        log.info("Auto backup task started");
+        Backup createdBackup;
+        synchronized (triggerLock) {
+            Optional<String> packingBackupName = findInProgressManagedBackupName();
+            if (packingBackupName.isPresent()) {
+                throw StorageException.nonRetryable(
+                    "BACKUP_ALREADY_IN_PROGRESS",
+                    "当前已有备份正在打包中（" + packingBackupName.get() + "），请稍候");
+            }
 
-        String seq = Long.toHexString(System.currentTimeMillis());
+            log.info("Auto backup task started");
 
-        var metadata = new Metadata();
-        metadata.setName("backup-" + seq);
-        Map<String, String> annotations = new HashMap<>();
-        annotations.put(BackupUploadReconciler.MANAGED_ANNOTATION, "true");
-        metadata.setAnnotations(annotations);
+            String seq = Long.toHexString(clock.millis());
+            String backupName = "backup-" + seq;
 
-        var backup = new Backup();
-        backup.setMetadata(metadata);
-        backup.getSpec().setFormat("zip");
+            preparePendingLogsSafely(backupName);
 
-        Date expiresAt = DateUtils.addDays(new Date(), 7);
-        backup.getSpec().setExpiresAt(expiresAt.toInstant());
+            var metadata = new Metadata();
+            metadata.setName(backupName);
+            Map<String, String> annotations = new HashMap<>();
+            annotations.put(BackupUploadReconciler.MANAGED_ANNOTATION, "true");
+            metadata.setAnnotations(annotations);
 
-        client.create(backup);
-        cleanupOldLocalBackupsSafely(metadata.getName());
+            var backup = new Backup();
+            backup.setMetadata(metadata);
+            backup.getSpec().setFormat("zip");
 
-        log.info("Auto backup task finished creating backup {}", metadata.getName());
-        return backup;
+            Date expiresAt = DateUtils.addDays(new Date(clock.millis()), 7);
+            backup.getSpec().setExpiresAt(expiresAt.toInstant());
+
+            try {
+                client.create(backup);
+            } catch (RuntimeException err) {
+                failPendingLogsSafely(backupName, "BACKUP_CREATE_FAILED",
+                    "创建 Halo 备份任务失败: " + SecretMasker.sanitize(err.getMessage()));
+                throw err;
+            }
+            createdBackup = backup;
+            log.info("Auto backup task finished creating backup {}", backupName);
+        }
+
+        cleanupOldLocalBackupsSafely(createdBackup.getMetadata().getName());
+        return createdBackup;
     }
 
     private void autoBackup() {
-        triggerBackupNow();
+        try {
+            triggerBackupNow();
+        } catch (StorageException err) {
+            if ("BACKUP_ALREADY_IN_PROGRESS".equals(err.getErrorCode())) {
+                log.info("Skipping scheduled backup: {}", err.getMessage());
+                return;
+            }
+            throw err;
+        }
+    }
+
+    private Optional<String> findInProgressManagedBackupName() {
+        List<Backup> backups = client.listAll(
+            Backup.class,
+            ListOptions.builder().fieldQuery(Queries.empty()).build(),
+            Sort.by(Sort.Order.desc("metadata.creationTimestamp"))
+        );
+        Instant now = Instant.now(clock);
+        return backups.stream()
+            .filter(this::isManagedActivePackingBackup)
+            .filter(b -> !isPackingTimedOut(b, now))
+            .map(b -> b.getMetadata().getName())
+            .findFirst();
+    }
+
+    private boolean isManagedActivePackingBackup(Backup backup) {
+        if (backup == null || backup.getMetadata() == null
+            || backup.getMetadata().getName() == null
+            || backup.getMetadata().getDeletionTimestamp() != null) {
+            return false;
+        }
+        Map<String, String> annotations = backup.getMetadata().getAnnotations();
+        if (annotations == null
+            || !"true".equals(annotations.get(BackupUploadReconciler.MANAGED_ANNOTATION))
+            || "true".equals(annotations.get(BackupUploadReconciler.UPLOAD_DISPATCHED_ANNOTATION))) {
+            return false;
+        }
+        return isBackupInProgress(backup);
+    }
+
+    private boolean isPackingTimedOut(Backup backup, Instant now) {
+        Instant createdAt = backup.getMetadata() != null
+            ? backup.getMetadata().getCreationTimestamp() : null;
+        return createdAt != null
+            && Duration.between(createdAt, now).compareTo(BackupUploadReconciler.MAX_WAIT_DURATION) > 0;
+    }
+
+    private void preparePendingLogsSafely(String backupName) {
+        try {
+            orchestrator.preparePendingLogs(backupName).block(Duration.ofSeconds(5));
+        } catch (Exception e) {
+            log.warn("Failed to pre-create PENDING upload logs for backup {}: {}",
+                backupName, SecretMasker.sanitize(e.getMessage()));
+        }
+    }
+
+    private void failPendingLogsSafely(String backupName, String errorCode, String errorMessage) {
+        try {
+            orchestrator.failPendingLogs(backupName, errorCode, errorMessage)
+                .block(Duration.ofSeconds(5));
+        } catch (Exception e) {
+            log.warn("Failed to mark PENDING upload logs as FAILED for backup {}: {}",
+                backupName, SecretMasker.sanitize(e.getMessage()));
+        }
     }
 
     /**

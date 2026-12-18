@@ -10,7 +10,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +22,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -119,8 +122,51 @@ public class BackupUploadOrchestrator {
     }
 
     /**
+     * 在 Halo Backup 刚创建、尚未完成 zip 打包前，为当前所有已启用存储渠道预创建 PENDING 日志。
+     * backupFilename 留空，待打包完成后由 uploadBackup 复用并回填真实文件名与大小。
+     */
+    public Mono<List<BackupUploadLog>> preparePendingLogs(String backupName) {
+        if (backupName == null || backupName.isBlank()) {
+            return Mono.just(List.of());
+        }
+        String batchId = "batch-" + UUID.randomUUID().toString().substring(0, 8);
+        return findEnabledProviders()
+            .flatMap(enabledProviders -> {
+                if (enabledProviders.isEmpty()) {
+                    return Mono.just(List.<BackupUploadLog>of());
+                }
+                return Flux.fromIterable(enabledProviders)
+                    .flatMap(provider -> uploadLogService.createLog(
+                            batchId, backupName, "", 0L, provider.channelType())
+                        .doOnSuccess(created -> {
+                            if (created != null && created.getMetadata() != null) {
+                                progressHub.publishCreated(
+                                    created.getMetadata().getName(), UploadStatus.PENDING);
+                            }
+                        }))
+                    .collectList();
+            });
+    }
+
+    /**
+     * 当 Halo 备份打包失败、超时或创建失败时，将对应预创建的 PENDING 日志收口为 FAILED，
+     * 保留失败追溯记录并释放活跃状态，避免阻断本地旧备份清理。
+     */
+    public Mono<List<BackupUploadLog>> failPendingLogs(
+        String backupName, String errorCode, String errorMessage) {
+        if (backupName == null || backupName.isBlank()) {
+            return Mono.just(List.of());
+        }
+        return findPendingLogsSafely(backupName)
+            .flatMapMany(Flux::fromIterable)
+            .flatMap(pendingLog -> failPendingLog(pendingLog, errorCode, errorMessage))
+            .collectList();
+    }
+
+    /**
      * 将已完成的备份归档并行分发给所有已启用的存储渠道。
-     * 即使某个渠道配置读取失败或上传异常，也不会中断同批次其他渠道。
+     * 若打包阶段已预创建 PENDING 日志，则按渠道复用并回填真实文件名与大小；
+     * 打包期间被禁用的渠道日志收口为 FAILED，新启用的渠道自动补建日志并上传。
      */
     public Mono<List<BackupUploadLog>> uploadBackup(Backup backup) {
         if (backup == null || backup.getMetadata() == null || backup.getStatus() == null
@@ -133,8 +179,65 @@ public class BackupUploadOrchestrator {
         String backupName = backup.getMetadata().getName();
         String filename = backup.getStatus().getFilename();
         Path localFile = resolveLocalBackupPath(filename);
-        String batchId = "batch-" + UUID.randomUUID().toString().substring(0, 8);
 
+        return Mono.zip(findEnabledProviders(), findPendingLogsSafely(backupName))
+            .flatMap(tuple -> {
+                List<BackupStorageProvider> enabledProviders = tuple.getT1();
+                List<BackupUploadLog> pendingLogs = tuple.getT2();
+
+                String batchId = resolveBatchId(pendingLogs);
+                Set<StorageChannelType> enabledChannels = enabledProviders.stream()
+                    .map(BackupStorageProvider::channelType)
+                    .collect(Collectors.toSet());
+
+                Map<StorageChannelType, BackupUploadLog> reusableByChannel =
+                    new EnumMap<>(StorageChannelType.class);
+                List<BackupUploadLog> disabledPendingLogs = new ArrayList<>();
+                for (BackupUploadLog pendingLog : pendingLogs) {
+                    StorageChannelType channel = pendingLog.getSpec() != null
+                        ? pendingLog.getSpec().getChannel() : null;
+                    if (channel != null && enabledChannels.contains(channel)
+                        && !reusableByChannel.containsKey(channel)) {
+                        reusableByChannel.put(channel, pendingLog);
+                    } else {
+                        disabledPendingLogs.add(pendingLog);
+                    }
+                }
+
+                Mono<List<BackupUploadLog>> failDisabledMono = disabledPendingLogs.isEmpty()
+                    ? Mono.just(List.of())
+                    : Flux.fromIterable(disabledPendingLogs)
+                        .flatMap(pendingLog -> failPendingLog(
+                            pendingLog, "CHANNEL_DISABLED", "存储渠道已禁用，取消上传"))
+                        .collectList();
+
+                if (enabledProviders.isEmpty()) {
+                    log.info("No cloud storage channels enabled; skipping upload for backup {}",
+                        backupName);
+                    return failDisabledMono;
+                }
+
+                log.info("Starting cloud backup upload batch={} backup={} filename={} channels={}",
+                    batchId, backupName, filename,
+                    enabledProviders.stream().map(BackupStorageProvider::channelType).toList());
+
+                Mono<List<BackupUploadLog>> uploadsMono = Flux.fromIterable(enabledProviders)
+                    .flatMap(provider -> uploadToSingleChannel(
+                        batchId, backupName, filename, localFile, provider,
+                        reusableByChannel.get(provider.channelType())))
+                    .collectList();
+
+                return Mono.zip(uploadsMono, failDisabledMono)
+                    .map(results -> {
+                        List<BackupUploadLog> combined = new ArrayList<>(results.getT1());
+                        combined.addAll(results.getT2());
+                        return combined;
+                    })
+                    .flatMap(results -> trimLogsFromSettings().thenReturn(results));
+            });
+    }
+
+    private Mono<List<BackupStorageProvider>> findEnabledProviders() {
         return Flux.fromIterable(providersByChannel.values())
             .filterWhen(provider -> provider.isEnabled()
                 .onErrorResume(err -> {
@@ -142,23 +245,48 @@ public class BackupUploadOrchestrator {
                         provider.channelType(), SecretMasker.sanitize(err.getMessage()));
                     return Mono.just(false);
                 }))
-            .collectList()
-            .flatMap(enabledProviders -> {
-                if (enabledProviders.isEmpty()) {
-                    log.info("No cloud storage channels enabled; skipping upload for backup {}",
-                        backupName);
-                    return Mono.just(List.<BackupUploadLog>of());
-                }
-                log.info("Starting cloud backup upload batch={} backup={} filename={} channels={}",
-                    batchId, backupName, filename,
-                    enabledProviders.stream().map(BackupStorageProvider::channelType).toList());
+            .collectList();
+    }
 
-                return Flux.fromIterable(enabledProviders)
-                    .flatMap(provider -> uploadToSingleChannel(
-                        batchId, backupName, filename, localFile, provider))
-                    .collectList()
-                    .flatMap(results -> trimLogsFromSettings().thenReturn(results));
-            });
+    private Mono<List<BackupUploadLog>> findPendingLogsSafely(String backupName) {
+        Mono<List<BackupUploadLog>> mono = uploadLogService.findPendingLogsByBackupName(backupName);
+        return mono != null ? mono.defaultIfEmpty(List.of()) : Mono.just(List.of());
+    }
+
+    private static String resolveBatchId(List<BackupUploadLog> pendingLogs) {
+        if (pendingLogs != null) {
+            for (BackupUploadLog pendingLog : pendingLogs) {
+                if (pendingLog.getSpec() != null && pendingLog.getSpec().getBatchId() != null
+                    && !pendingLog.getSpec().getBatchId().isBlank()) {
+                    return pendingLog.getSpec().getBatchId();
+                }
+            }
+        }
+        return "batch-" + UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    private Mono<BackupUploadLog> failPendingLog(
+        BackupUploadLog pendingLog, String errorCode, String errorMessage) {
+        if (pendingLog == null || pendingLog.getMetadata() == null
+            || pendingLog.getMetadata().getName() == null) {
+            return Mono.empty();
+        }
+        String logName = pendingLog.getMetadata().getName();
+        Instant startedAt = pendingLog.getSpec() != null && pendingLog.getSpec().getStartedAt() != null
+            ? pendingLog.getSpec().getStartedAt()
+            : Instant.now();
+        Instant finishedAt = Instant.now();
+        long durationMs = Math.max(0L, Duration.between(startedAt, finishedAt).toMillis());
+        String sanitizedMsg = SecretMasker.sanitize(
+            errorMessage != null ? errorMessage : "备份上传已取消");
+
+        return uploadLogService.updateLog(logName, spec -> {
+            spec.setStatus(UploadStatus.FAILED);
+            spec.setFinishedAt(finishedAt);
+            spec.setDurationMs(durationMs);
+            spec.setErrorCode(errorCode);
+            spec.setErrorMessage(sanitizedMsg);
+        }).doFinally(sig -> progressHub.publishCompleted(logName, UploadStatus.FAILED));
     }
 
     private record RetryContext(
@@ -224,6 +352,11 @@ public class BackupUploadOrchestrator {
                 if (spec == null || spec.getStatus() != UploadStatus.FAILED) {
                     return Mono.error(StorageException.nonRetryable("INVALID_STATUS",
                         "仅支持对失败（FAILED）状态的记录触发重新上传"));
+                }
+                if (spec.getBackupFilename() == null || spec.getBackupFilename().isBlank()) {
+                    return Mono.error(StorageException.nonRetryable(
+                        "LOCAL_FILE_NOT_FOUND",
+                        "该记录尚未生成本地备份文件，无法重新上传"));
                 }
                 Path localFile = resolveLocalBackupPath(spec.getBackupFilename());
                 return Mono.fromCallable(() -> Files.isRegularFile(localFile)
@@ -306,35 +439,48 @@ public class BackupUploadOrchestrator {
         String backupName,
         String backupFilename,
         Path localFile,
-        BackupStorageProvider provider) {
+        BackupStorageProvider provider,
+        BackupUploadLog existingPendingLog) {
 
         Instant startedAt = Instant.now();
-        String remoteFilename = resolveRemoteFilename(backupFilename);
 
         return Mono.fromCallable(() -> Files.isRegularFile(localFile) ? Files.size(localFile) : -1L)
             .subscribeOn(Schedulers.boundedElastic())
-            .flatMap(fileSize -> uploadLogService.createLog(
-                batchId, backupName, backupFilename, Math.max(fileSize, 0L),
-                provider.channelType())
-                .flatMap(createdLog -> {
-                    String logName = createdLog.getMetadata().getName();
+            .flatMap(fileSize -> {
+                Mono<BackupUploadLog> logRecordMono = existingPendingLog != null
+                    ? Mono.just(existingPendingLog)
+                    : uploadLogService.createLog(
+                        batchId, backupName, backupFilename, Math.max(fileSize, 0L),
+                        provider.channelType());
+
+                return logRecordMono.flatMap(logRecord -> {
+                    String logName = logRecord.getMetadata().getName();
                     AtomicInteger retryCounter = new AtomicInteger(0);
+                    long safeSize = Math.max(fileSize, 0L);
 
                     if (fileSize < 0) {
-                        return markFailed(logName, startedAt, retryCounter.get(),
+                        return markFailedWithFileMeta(logName, backupFilename, safeSize,
+                            startedAt, retryCounter.get(),
                             StorageException.nonRetryable("LOCAL_FILE_NOT_FOUND",
-                                "本地备份文件不存在: " + backupFilename));
+                                "本地备份文件不存在: " + backupFilename))
+                            .doFinally(sig -> progressHub.publishCompleted(
+                                logName, UploadStatus.FAILED));
                     }
 
                     long maxSize = provider.maxFileSizeBytes();
                     if (fileSize > maxSize) {
-                        return markFailed(logName, startedAt, retryCounter.get(),
+                        return markFailedWithFileMeta(logName, backupFilename, safeSize,
+                            startedAt, retryCounter.get(),
                             StorageException.nonRetryable("FILE_TOO_LARGE",
                                 String.format("备份文件大小 (%d bytes) 超过 %s 单文件上限 (%d bytes)",
-                                    fileSize, provider.channelType().getDisplayName(), maxSize)));
+                                    fileSize, provider.channelType().getDisplayName(), maxSize)))
+                            .doFinally(sig -> progressHub.publishCompleted(
+                                logName, UploadStatus.FAILED));
                     }
 
                     return uploadLogService.updateLog(logName, spec -> {
+                        spec.setBackupFilename(backupFilename);
+                        spec.setFileSize(safeSize);
                         spec.setStatus(UploadStatus.UPLOADING);
                         spec.setStartedAt(startedAt);
                     })
@@ -342,7 +488,8 @@ public class BackupUploadOrchestrator {
                             progressHub.publishCreated(logName, UploadStatus.UPLOADING))
                         .then(runUploadForLog(logName, batchId, backupFilename, localFile,
                             provider, startedAt));
-                }))
+                });
+            })
             .onErrorResume(err -> {
                 log.error("Unexpected failure while recording upload log for channel {} backup {}: {}",
                     provider.channelType(), backupName, SecretMasker.sanitize(err.getMessage()));
@@ -433,6 +580,29 @@ public class BackupUploadOrchestrator {
 
                 return Mono.error(err);
             });
+    }
+
+    private Mono<BackupUploadLog> markFailedWithFileMeta(String logName, String backupFilename,
+        long fileSize, Instant startedAt, int retries, Throwable err) {
+        Instant finishedAt = Instant.now();
+        long durationMs = Duration.between(startedAt, finishedAt).toMillis();
+        String errorCode = extractErrorCode(err);
+        String sanitizedMsg = SecretMasker.sanitize(
+            err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName());
+
+        log.error("Cloud backup upload failed log={} retries={} errorCode={} message={}",
+            logName, retries, errorCode, sanitizedMsg);
+
+        return uploadLogService.updateLog(logName, spec -> {
+            spec.setBackupFilename(backupFilename);
+            spec.setFileSize(fileSize);
+            spec.setStatus(UploadStatus.FAILED);
+            spec.setRetryCount(retries);
+            spec.setFinishedAt(finishedAt);
+            spec.setDurationMs(durationMs);
+            spec.setErrorCode(errorCode);
+            spec.setErrorMessage(sanitizedMsg);
+        });
     }
 
     private Mono<BackupUploadLog> markFailed(String logName, Instant startedAt, int retries,

@@ -2,6 +2,8 @@ package cn.wangwenzhu.autobackup.storage;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -35,12 +37,13 @@ class BackupUploadReconcilerTest {
     void setUp() {
         client = mock(ExtensionClient.class);
         orchestrator = mock(BackupUploadOrchestrator.class);
+        when(orchestrator.failPendingLogs(any(), any(), any())).thenReturn(Mono.just(List.of()));
         reconciler = new BackupUploadReconciler(
             client, orchestrator, Clock.fixed(FIXED_NOW, ZoneOffset.UTC));
     }
 
     @Test
-    void shouldRequeueWithNativeBackoffWhilePendingOrRunning() {
+    void shouldRequeueWithFixedShortIntervalWhilePendingOrRunning() {
         Backup backup = managedBackup("backup-1", Backup.Phase.RUNNING, null,
             FIXED_NOW.minus(Duration.ofSeconds(10)));
         when(client.fetch(Backup.class, "backup-1")).thenReturn(Optional.of(backup));
@@ -48,13 +51,14 @@ class BackupUploadReconcilerTest {
         Reconciler.Result result = reconciler.reconcile(new Reconciler.Request("backup-1"));
 
         assertThat(result.reEnqueue()).isTrue();
-        assertThat(result.retryAfter()).isNull();
+        assertThat(result.retryAfter()).isEqualTo(BackupUploadReconciler.POLL_INTERVAL);
         verify(client, never()).update(any());
         verify(orchestrator, never()).uploadBackup(any());
+        verify(orchestrator, never()).failPendingLogs(any(), any(), any());
     }
 
     @Test
-    void shouldStopWaitingAfterMaxWaitDuration() {
+    void shouldStopWaitingAndFailPendingLogsAfterMaxWaitDuration() {
         Backup backup = managedBackup("backup-stuck", Backup.Phase.RUNNING, null,
             FIXED_NOW.minus(Duration.ofMinutes(36)));
         when(client.fetch(Backup.class, "backup-stuck")).thenReturn(Optional.of(backup));
@@ -62,20 +66,30 @@ class BackupUploadReconcilerTest {
         Reconciler.Result result = reconciler.reconcile(new Reconciler.Request("backup-stuck"));
 
         assertThat(result.reEnqueue()).isFalse();
-        verify(client, never()).update(any());
+        assertThat(backup.getMetadata().getAnnotations())
+            .containsEntry(BackupUploadReconciler.UPLOAD_DISPATCHED_ANNOTATION, "true");
+        verify(client).update(backup);
         verify(orchestrator, never()).uploadBackup(any());
+        verify(orchestrator).failPendingLogs(
+            eq("backup-stuck"), eq("BACKUP_PACK_TIMEOUT"), contains("35"));
     }
 
     @Test
-    void shouldStopPollingWhenBackupFailed() {
+    void shouldStopPollingAndFailPendingLogsWhenBackupFailed() {
         Backup backup = managedBackup("backup-failed", Backup.Phase.FAILED, null,
             FIXED_NOW.minus(Duration.ofSeconds(5)));
+        backup.getStatus().setFailureMessage("disk full");
         when(client.fetch(Backup.class, "backup-failed")).thenReturn(Optional.of(backup));
 
         Reconciler.Result result = reconciler.reconcile(new Reconciler.Request("backup-failed"));
 
         assertThat(result.reEnqueue()).isFalse();
+        assertThat(backup.getMetadata().getAnnotations())
+            .containsEntry(BackupUploadReconciler.UPLOAD_DISPATCHED_ANNOTATION, "true");
+        verify(client).update(backup);
         verify(orchestrator, never()).uploadBackup(any());
+        verify(orchestrator).failPendingLogs(
+            eq("backup-failed"), eq("BACKUP_PACK_FAILED"), contains("disk full"));
     }
 
     @Test
@@ -115,6 +129,7 @@ class BackupUploadReconcilerTest {
         assertThat(reconciler.reconcile(new Reconciler.Request("backup-done")).reEnqueue())
             .isFalse();
         verify(orchestrator, never()).uploadBackup(any());
+        verify(orchestrator, never()).failPendingLogs(any(), any(), any());
     }
 
     private static Backup managedBackup(String name, Backup.Phase phase, String filename,

@@ -96,6 +96,16 @@ class BackupUploadOrchestratorTest {
             BackupUploadLog record = logStore.get(inv.getArgument(0));
             return record != null ? Mono.just(record) : Mono.empty();
         });
+
+        when(uploadLogService.findPendingLogsByBackupName(anyString())).thenAnswer(inv -> {
+            String backupName = inv.getArgument(0);
+            List<BackupUploadLog> pending = logStore.values().stream()
+                .filter(r -> r.getSpec() != null
+                    && backupName.equals(r.getSpec().getBackupName())
+                    && r.getSpec().getStatus() == UploadStatus.PENDING)
+                .toList();
+            return Mono.just(pending);
+        });
     }
 
     @Test
@@ -282,6 +292,107 @@ class BackupUploadOrchestratorTest {
                 assertThat(err).isInstanceOf(StorageException.class);
                 assertThat(((StorageException) err).getErrorCode())
                     .isEqualTo("UPLOAD_ALREADY_IN_PROGRESS");
+            })
+            .verify();
+    }
+
+    @Test
+    void preparePendingLogsAndUploadBackup_reusesPendingLogWithoutDuplicate() throws Exception {
+        Path file = backupRoot.resolve("20261218160713-backup-pre.zip");
+        Files.writeString(file, "zip-content-12345");
+
+        BackupStorageProvider provider = mock(BackupStorageProvider.class);
+        when(provider.channelType()).thenReturn(StorageChannelType.BAIDU_NETDISK);
+        when(provider.isEnabled()).thenReturn(Mono.just(true));
+        when(provider.maxFileSizeBytes()).thenReturn(4L * 1024 * 1024 * 1024);
+        when(provider.getRetentionPolicy()).thenReturn(Mono.just(RetentionPolicy.none()));
+        when(provider.upload(any(UploadRequest.class)))
+            .thenReturn(Mono.just(new StorageUploadResult("/apps/demo/20261218160713-backup-pre.zip", 17L)));
+
+        UploadProgressHub hub = new UploadProgressHub();
+        BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
+            List.of(provider), uploadLogService, backupRootGetter, maxLogCountSupplier,
+            0, Duration.ofMillis(5), 0, hub, new RemoteBackupRetentionCleaner());
+
+        List<BackupUploadLog> prepared = orchestrator.preparePendingLogs("backup-pre").block();
+        assertThat(prepared).hasSize(1);
+        BackupUploadLog pendingLog = prepared.get(0);
+        assertThat(pendingLog.getSpec().getStatus()).isEqualTo(UploadStatus.PENDING);
+        assertThat(pendingLog.getSpec().getBackupFilename()).isEmpty();
+        assertThat(pendingLog.getSpec().getFileSize()).isZero();
+        String originalLogName = pendingLog.getMetadata().getName();
+        String originalBatchId = pendingLog.getSpec().getBatchId();
+
+        List<BackupUploadLog> uploaded = orchestrator
+            .uploadBackup(completedBackup("backup-pre", file.getFileName().toString()))
+            .block();
+
+        assertThat(uploaded).hasSize(1);
+        assertThat(logStore).hasSize(1);
+        BackupUploadLog finalLog = logStore.get(originalLogName);
+        assertThat(finalLog.getSpec().getBatchId()).isEqualTo(originalBatchId);
+        assertThat(finalLog.getSpec().getBackupFilename()).isEqualTo(file.getFileName().toString());
+        assertThat(finalLog.getSpec().getStatus()).isEqualTo(UploadStatus.SUCCESS);
+        assertThat(finalLog.getSpec().getFileSize()).isEqualTo(17L);
+    }
+
+    @Test
+    void uploadBackup_marksDisabledChannelPendingLogAsFailed() throws Exception {
+        Path file = backupRoot.resolve("20261218160713-backup-disabled.zip");
+        Files.writeString(file, "zip-content");
+
+        BackupStorageProvider provider = mock(BackupStorageProvider.class);
+        when(provider.channelType()).thenReturn(StorageChannelType.BAIDU_NETDISK);
+        when(provider.isEnabled()).thenReturn(Mono.just(true));
+
+        BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
+            List.of(provider), uploadLogService, backupRootGetter, maxLogCountSupplier,
+            0, Duration.ofMillis(5), 0, new UploadProgressHub(), new RemoteBackupRetentionCleaner());
+
+        List<BackupUploadLog> prepared = orchestrator.preparePendingLogs("backup-disabled").block();
+        assertThat(prepared).hasSize(1);
+        String logName = prepared.get(0).getMetadata().getName();
+
+        // Channel gets disabled while Halo is packing
+        when(provider.isEnabled()).thenReturn(Mono.just(false));
+
+        List<BackupUploadLog> result = orchestrator
+            .uploadBackup(completedBackup("backup-disabled", file.getFileName().toString()))
+            .block();
+
+        assertThat(result).hasSize(1);
+        BackupUploadLog updated = logStore.get(logName);
+        assertThat(updated.getSpec().getStatus()).isEqualTo(UploadStatus.FAILED);
+        assertThat(updated.getSpec().getErrorCode()).isEqualTo("CHANNEL_DISABLED");
+        verify(provider, never()).upload(any());
+    }
+
+    @Test
+    void failPendingLogs_marksAllPendingLogsFailedAndBlocksRetryWithoutFilename() {
+        BackupStorageProvider provider = mock(BackupStorageProvider.class);
+        when(provider.channelType()).thenReturn(StorageChannelType.BAIDU_NETDISK);
+        when(provider.isEnabled()).thenReturn(Mono.just(true));
+
+        BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
+            List.of(provider), uploadLogService, backupRootGetter, maxLogCountSupplier,
+            0, Duration.ofMillis(5), 0, new UploadProgressHub(), new RemoteBackupRetentionCleaner());
+
+        List<BackupUploadLog> prepared = orchestrator.preparePendingLogs("backup-pack-err").block();
+        String logName = prepared.get(0).getMetadata().getName();
+
+        List<BackupUploadLog> failed = orchestrator
+            .failPendingLogs("backup-pack-err", "BACKUP_PACK_FAILED", "Halo 备份打包失败")
+            .block();
+
+        assertThat(failed).hasSize(1);
+        assertThat(logStore.get(logName).getSpec().getStatus()).isEqualTo(UploadStatus.FAILED);
+        assertThat(logStore.get(logName).getSpec().getErrorCode()).isEqualTo("BACKUP_PACK_FAILED");
+
+        StepVerifier.create(orchestrator.retryUpload(logName))
+            .expectErrorSatisfies(err -> {
+                assertThat(err).isInstanceOf(StorageException.class);
+                assertThat(((StorageException) err).getErrorCode())
+                    .isEqualTo("LOCAL_FILE_NOT_FOUND");
             })
             .verify();
     }

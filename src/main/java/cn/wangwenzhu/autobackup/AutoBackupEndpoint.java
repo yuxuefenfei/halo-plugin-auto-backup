@@ -229,10 +229,10 @@ public class AutoBackupEndpoint implements CustomEndpoint {
 
     private Mono<ServerResponse> retryUploadLog(ServerRequest request) {
         String logName = request.pathVariable("name");
-        return orchestrator.retryUpload(logName)
+        return orchestrator.retryUploadAsync(logName)
             .flatMap(logRecord -> Mono.fromCallable(() -> toLogVo(logRecord))
                 .subscribeOn(Schedulers.boundedElastic()))
-            .flatMap(vo -> ServerResponse.ok().bodyValue(vo))
+            .flatMap(vo -> ServerResponse.accepted().bodyValue(vo))
             .onErrorResume(this::handleError);
     }
 
@@ -279,8 +279,12 @@ public class AutoBackupEndpoint implements CustomEndpoint {
         };
         var message = SecretMasker.sanitize(
             err.getMessage() != null ? err.getMessage() : "请求处理失败");
-        var status = err instanceof StorageException
-            ? HttpStatus.BAD_REQUEST : HttpStatus.INTERNAL_SERVER_ERROR;
+        var status = switch (err) {
+            case StorageException se when "UPLOAD_ALREADY_IN_PROGRESS".equals(se.getErrorCode()) ->
+                HttpStatus.CONFLICT;
+            case StorageException ignored -> HttpStatus.BAD_REQUEST;
+            default -> HttpStatus.INTERNAL_SERVER_ERROR;
+        };
         log.warn("Admin API error code={} status={} message={}", code, status.value(), message);
         return ServerResponse.status(status)
             .bodyValue(Map.of(

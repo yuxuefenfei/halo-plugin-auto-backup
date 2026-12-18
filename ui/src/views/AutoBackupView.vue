@@ -17,7 +17,7 @@ import {
   VSpace,
   VTag,
 } from "@halo-dev/components";
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import {
   type UploadLogItem,
   type UploadStatus,
@@ -27,7 +27,11 @@ import {
   triggerBackupAndUpload,
 } from "@/api/autobackup";
 
+const POLL_INTERVAL_MS = 3000;
+const TRIGGER_POLL_WINDOW_MS = 30000;
+
 const loading = ref(false);
+const isFetching = ref(false);
 const triggering = ref(false);
 const retryingName = ref<string | null>(null);
 
@@ -40,6 +44,13 @@ const logs = ref<UploadLogItem[]>([]);
 
 const detailModalVisible = ref(false);
 const activeLog = ref<UploadLogItem | null>(null);
+
+const triggerPollUntil = ref(0);
+let pollTimer: number | null = null;
+
+const hasInProgressLogs = computed(() =>
+  logs.value.some((item) => item.status === "PENDING" || item.status === "UPLOADING")
+);
 
 const channelOptions = [
   { label: "全部", value: "" },
@@ -62,8 +73,55 @@ const selectedStatusLabel = computed(
   () => statusOptions.find((o) => o.value === selectedStatus.value)?.label || "全部"
 );
 
-async function fetchLogs() {
-  loading.value = true;
+function shouldKeepPolling(): boolean {
+  if (document.hidden) {
+    return false;
+  }
+  return hasInProgressLogs.value || Date.now() < triggerPollUntil.value;
+}
+
+function stopPolling() {
+  if (pollTimer !== null) {
+    window.clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+function syncPolling() {
+  if (shouldKeepPolling()) {
+    if (pollTimer === null) {
+      pollTimer = window.setInterval(() => {
+        if (!shouldKeepPolling()) {
+          stopPolling();
+          return;
+        }
+        fetchLogs(true);
+      }, POLL_INTERVAL_MS);
+    }
+  } else {
+    stopPolling();
+  }
+}
+
+function handleVisibilityChange() {
+  if (document.hidden) {
+    stopPolling();
+    return;
+  }
+  if (hasInProgressLogs.value || Date.now() < triggerPollUntil.value) {
+    fetchLogs(true);
+    syncPolling();
+  }
+}
+
+async function fetchLogs(silent = false) {
+  if (silent && isFetching.value) {
+    return;
+  }
+  isFetching.value = true;
+  if (!silent) {
+    loading.value = true;
+  }
   try {
     const res = await listUploadLogs({
       page: page.value,
@@ -73,10 +131,22 @@ async function fetchLogs() {
     });
     logs.value = res.items || [];
     total.value = res.total || 0;
+    if (detailModalVisible.value && activeLog.value) {
+      const updated = logs.value.find((item) => item.name === activeLog.value?.name);
+      if (updated) {
+        activeLog.value = updated;
+      }
+    }
   } catch (err) {
-    Toast.error(extractErrorMessage(err, "加载上传日志失败"));
+    if (!silent) {
+      Toast.error(extractErrorMessage(err, "加载上传日志失败"));
+    }
   } finally {
-    loading.value = false;
+    isFetching.value = false;
+    if (!silent) {
+      loading.value = false;
+    }
+    syncPolling();
   }
 }
 
@@ -103,8 +173,14 @@ async function handleTriggerNow() {
   try {
     const res = await triggerBackupAndUpload();
     Toast.success(res.message || `已触发备份 ${res.backupName}`);
-    setTimeout(() => {
-      fetchLogs();
+    page.value = 1;
+    if (selectedStatus.value && selectedStatus.value !== "UPLOADING" && selectedStatus.value !== "PENDING") {
+      selectedStatus.value = "";
+    }
+    triggerPollUntil.value = Date.now() + TRIGGER_POLL_WINDOW_MS;
+    syncPolling();
+    window.setTimeout(() => {
+      fetchLogs(true);
     }, 1500);
   } catch (err) {
     Toast.error(extractErrorMessage(err, "触发备份并上传失败"));
@@ -121,12 +197,18 @@ async function handleRetry(item: UploadLogItem) {
   retryingName.value = item.name;
   try {
     const res = await retryUploadLog(item.name);
-    if (res.status === "SUCCESS") {
+    if (res.status === "UPLOADING" || res.status === "PENDING") {
+      Toast.success("已提交重新上传任务，正在后台上传");
+    } else if (res.status === "SUCCESS") {
       Toast.success(`重新上传成功：${res.backupFilename}`);
     } else {
       Toast.error(res.errorMessage || "重新上传失败");
     }
-    await fetchLogs();
+    page.value = 1;
+    if (selectedStatus.value === "FAILED" || selectedStatus.value === "SUCCESS") {
+      selectedStatus.value = "";
+    }
+    await fetchLogs(true);
   } catch (err) {
     Toast.error(extractErrorMessage(err, "重新上传请求失败"));
   } finally {
@@ -203,7 +285,13 @@ function statusTheme(status: UploadStatus): "primary" | "danger" | "secondary" |
 }
 
 onMounted(() => {
+  document.addEventListener("visibilitychange", handleVisibilityChange);
   fetchLogs();
+});
+
+onUnmounted(() => {
+  stopPolling();
+  document.removeEventListener("visibilitychange", handleVisibilityChange);
 });
 </script>
 
@@ -279,7 +367,7 @@ onMounted(() => {
               class="icon-action-btn"
               title="刷新列表"
               :disabled="loading"
-              @click="fetchLogs"
+              @click="fetchLogs()"
             >
               <IconRefreshLine class="refresh-icon" :class="{ 'is-spinning': loading }" />
             </button>

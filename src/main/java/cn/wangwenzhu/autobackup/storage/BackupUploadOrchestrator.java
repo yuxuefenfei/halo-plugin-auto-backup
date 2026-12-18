@@ -12,7 +12,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -51,6 +53,7 @@ public class BackupUploadOrchestrator {
     private final int maxRetries;
     private final Duration initialBackoff;
     private final int maxTokenRefreshRetries;
+    private final Set<String> inFlightKeys = ConcurrentHashMap.newKeySet();
 
     @Autowired
     public BackupUploadOrchestrator(
@@ -123,10 +126,72 @@ public class BackupUploadOrchestrator {
             });
     }
 
+    private record RetryContext(
+        String backupName,
+        String backupFilename,
+        Path localFile,
+        long fileSize,
+        BackupStorageProvider provider,
+        String retryBatchId,
+        String inFlightKey
+    ) {
+    }
+
     /**
-     * 对单条 FAILED 记录发起重传。重传前先确认本地归档仍在磁盘上，避免因本地已清理而写入无意义的二次失败日志。
+     * 对单条 FAILED 记录发起异步重传：
+     * 同步完成状态、本地文件与并发互斥校验，立即落库并返回 UPLOADING 记录，
+     * 实际分片上传在后台异步执行，避免前端阻塞或反代超时。
+     */
+    public Mono<BackupUploadLog> retryUploadAsync(String logName) {
+        return prepareRetry(logName)
+            .flatMap(ctx -> {
+                Instant startedAt = Instant.now();
+                return uploadLogService.createLog(
+                        ctx.retryBatchId(), ctx.backupName(), ctx.backupFilename(),
+                        ctx.fileSize(), ctx.provider().channelType())
+                    .flatMap(created -> uploadLogService.updateLog(
+                        created.getMetadata().getName(),
+                        spec -> {
+                            spec.setStatus(UploadStatus.UPLOADING);
+                            spec.setStartedAt(startedAt);
+                        }))
+                    .doOnSuccess(uploadingLog -> {
+                        if (uploadingLog == null) {
+                            inFlightKeys.remove(ctx.inFlightKey());
+                            return;
+                        }
+                        String newLogName = uploadingLog.getMetadata().getName();
+                        log.info("Dispatched async retry upload log={} batch={} backup={} channel={}",
+                            newLogName, ctx.retryBatchId(), ctx.backupName(),
+                            ctx.provider().channelType());
+                        runUploadForLog(newLogName, ctx.retryBatchId(), ctx.backupFilename(),
+                            ctx.localFile(), ctx.provider(), startedAt)
+                            .flatMap(result -> trimLogsFromSettings().thenReturn(result))
+                            .doFinally(sig -> inFlightKeys.remove(ctx.inFlightKey()))
+                            .subscribeOn(Schedulers.boundedElastic())
+                            .subscribe(
+                                ignored -> { },
+                                err -> log.error("Unhandled error during async retry upload log={}: {}",
+                                    newLogName, SecretMasker.sanitize(err.getMessage()))
+                            );
+                    })
+                    .doOnError(err -> inFlightKeys.remove(ctx.inFlightKey()));
+            });
+    }
+
+    /**
+     * 对单条 FAILED 记录发起同步重传（保留供测试或同步调用场景使用）。
      */
     public Mono<BackupUploadLog> retryUpload(String logName) {
+        return prepareRetry(logName)
+            .flatMap(ctx -> uploadToSingleChannel(
+                    ctx.retryBatchId(), ctx.backupName(), ctx.backupFilename(),
+                    ctx.localFile(), ctx.provider())
+                .flatMap(result -> trimLogsFromSettings().thenReturn(result))
+                .doFinally(sig -> inFlightKeys.remove(ctx.inFlightKey())));
+    }
+
+    private Mono<RetryContext> prepareRetry(String logName) {
         return uploadLogService.findByName(logName)
             .switchIfEmpty(Mono.error(
                 StorageException.nonRetryable("LOG_NOT_FOUND", "上传日志记录不存在: " + logName)))
@@ -137,10 +202,11 @@ public class BackupUploadOrchestrator {
                         "仅支持对失败（FAILED）状态的记录触发重新上传"));
                 }
                 Path localFile = resolveLocalBackupPath(spec.getBackupFilename());
-                return Mono.fromCallable(() -> Files.isRegularFile(localFile))
+                return Mono.fromCallable(() -> Files.isRegularFile(localFile)
+                        ? Files.size(localFile) : -1L)
                     .subscribeOn(Schedulers.boundedElastic())
-                    .flatMap(exists -> {
-                        if (!exists) {
+                    .flatMap(fileSize -> {
+                        if (fileSize < 0) {
                             return Mono.error(StorageException.nonRetryable(
                                 "LOCAL_FILE_NOT_FOUND",
                                 "对应本地备份文件已被清理或不存在，无法重新上传: "
@@ -155,14 +221,48 @@ public class BackupUploadOrchestrator {
                                 "PROVIDER_NOT_FOUND",
                                 "未找到存储渠道对应的实现: " + spec.getChannel()));
                         }
-                        String retryBatchId =
-                            "retry-" + UUID.randomUUID().toString().substring(0, 8);
-                        return uploadToSingleChannel(
-                            retryBatchId, spec.getBackupName(), spec.getBackupFilename(),
-                            localFile, provider)
-                            .flatMap(result -> trimLogsFromSettings().thenReturn(result));
+                        long maxSize = provider.maxFileSizeBytes();
+                        if (fileSize > maxSize) {
+                            return Mono.error(StorageException.nonRetryable(
+                                "FILE_TOO_LARGE",
+                                String.format("备份文件大小 (%d bytes) 超过 %s 单文件上限 (%d bytes)",
+                                    fileSize, provider.channelType().getDisplayName(), maxSize)));
+                        }
+                        String key = inFlightKey(spec.getBackupName(), spec.getChannel());
+                        if (!inFlightKeys.add(key)) {
+                            return Mono.error(StorageException.nonRetryable(
+                                "UPLOAD_ALREADY_IN_PROGRESS",
+                                "该备份正在上传中，请勿重复提交"));
+                        }
+                        return uploadLogService.hasActiveUpload(
+                                spec.getBackupName(), spec.getChannel())
+                            .defaultIfEmpty(false)
+                            .flatMap(active -> {
+                                if (Boolean.TRUE.equals(active)) {
+                                    inFlightKeys.remove(key);
+                                    return Mono.error(StorageException.nonRetryable(
+                                        "UPLOAD_ALREADY_IN_PROGRESS",
+                                        "该备份正在上传中，请勿重复提交"));
+                                }
+                                String retryBatchId =
+                                    "retry-" + UUID.randomUUID().toString().substring(0, 8);
+                                return Mono.just(new RetryContext(
+                                    spec.getBackupName(),
+                                    spec.getBackupFilename(),
+                                    localFile,
+                                    fileSize,
+                                    provider,
+                                    retryBatchId,
+                                    key
+                                ));
+                            })
+                            .doOnError(err -> inFlightKeys.remove(key));
                     });
             });
+    }
+
+    private static String inFlightKey(String backupName, StorageChannelType channel) {
+        return (backupName != null ? backupName : "") + "::" + (channel != null ? channel.name() : "");
     }
 
     public boolean isLocalBackupFileExists(String filename) {
@@ -224,29 +324,8 @@ public class BackupUploadOrchestrator {
                         spec.setStatus(UploadStatus.UPLOADING);
                         spec.setStartedAt(startedAt);
                     })
-                        .then(executeWithRetry(provider, localFile, remoteFilename, logName,
-                            retryCounter, 0, 0))
-                        .flatMap(uploadResult -> cleanupOldRemoteBackups(provider, remoteFilename)
-                            .flatMap(cleanedCount -> {
-                                Instant finishedAt = Instant.now();
-                                long durationMs = Duration.between(startedAt, finishedAt).toMillis();
-                                log.info("Cloud backup upload succeeded batch={} channel={} "
-                                        + "remotePath={} retries={} durationMs={} cleaned={}",
-                                    batchId, provider.channelType(), uploadResult.remotePath(),
-                                    retryCounter.get(), durationMs, cleanedCount);
-                                return uploadLogService.updateLog(logName, spec -> {
-                                    spec.setStatus(UploadStatus.SUCCESS);
-                                    spec.setRemotePath(uploadResult.remotePath());
-                                    spec.setFileSize(uploadResult.fileSize());
-                                    spec.setRetryCount(retryCounter.get());
-                                    spec.setFinishedAt(finishedAt);
-                                    spec.setDurationMs(durationMs);
-                                    spec.setCleanedRemoteCount(cleanedCount);
-                                    spec.setErrorCode(null);
-                                    spec.setErrorMessage(null);
-                                });
-                            }))
-                        .onErrorResume(err -> markFailed(logName, startedAt, retryCounter.get(), err));
+                        .then(runUploadForLog(logName, batchId, backupFilename, localFile,
+                            provider, startedAt));
                 }))
             .onErrorResume(err -> {
                 log.error("Unexpected failure while recording upload log for channel {} backup {}: {}",
@@ -261,6 +340,39 @@ public class BackupUploadOrchestrator {
                 fallback.getSpec().setErrorMessage(SecretMasker.sanitize(err.getMessage()));
                 return Mono.just(fallback);
             });
+    }
+
+    private Mono<BackupUploadLog> runUploadForLog(
+        String logName,
+        String batchId,
+        String backupFilename,
+        Path localFile,
+        BackupStorageProvider provider,
+        Instant startedAt) {
+        AtomicInteger retryCounter = new AtomicInteger(0);
+        String remoteFilename = resolveRemoteFilename(backupFilename);
+        return executeWithRetry(provider, localFile, remoteFilename, logName, retryCounter, 0, 0)
+            .flatMap(uploadResult -> cleanupOldRemoteBackups(provider, remoteFilename)
+                .flatMap(cleanedCount -> {
+                    Instant finishedAt = Instant.now();
+                    long durationMs = Duration.between(startedAt, finishedAt).toMillis();
+                    log.info("Cloud backup upload succeeded batch={} channel={} "
+                            + "remotePath={} retries={} durationMs={} cleaned={}",
+                        batchId, provider.channelType(), uploadResult.remotePath(),
+                        retryCounter.get(), durationMs, cleanedCount);
+                    return uploadLogService.updateLog(logName, spec -> {
+                        spec.setStatus(UploadStatus.SUCCESS);
+                        spec.setRemotePath(uploadResult.remotePath());
+                        spec.setFileSize(uploadResult.fileSize());
+                        spec.setRetryCount(retryCounter.get());
+                        spec.setFinishedAt(finishedAt);
+                        spec.setDurationMs(durationMs);
+                        spec.setCleanedRemoteCount(cleanedCount);
+                        spec.setErrorCode(null);
+                        spec.setErrorMessage(null);
+                    });
+                }))
+            .onErrorResume(err -> markFailed(logName, startedAt, retryCounter.get(), err));
     }
 
     private Mono<StorageUploadResult> executeWithRetry(

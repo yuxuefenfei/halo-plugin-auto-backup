@@ -110,6 +110,23 @@ public class UploadLogService {
     }
 
     /**
+     * 检查同一备份在指定存储渠道下是否已有 PENDING 或 UPLOADING 状态的上传任务，用于防重复并发提交。
+     */
+    public Mono<Boolean> hasActiveUpload(String backupName, StorageChannelType channel) {
+        if (backupName == null || backupName.isBlank() || channel == null) {
+            return Mono.just(false);
+        }
+        Condition condition = Queries.and(
+            Queries.equal("spec.channel", channel.name()),
+            Queries.in("spec.status",
+                List.of(UploadStatus.PENDING.name(), UploadStatus.UPLOADING.name()))
+        );
+        ListOptions options = ListOptions.builder().fieldQuery(condition).build();
+        return client.listAll(BackupUploadLog.class, options, Sort.unsorted())
+            .any(item -> item.getSpec() != null && backupName.equals(item.getSpec().getBackupName()));
+    }
+
+    /**
      * 按执行时间倒序保留最新 maxCount 条上传日志，超出部分自动删除，防止 Extension 表无限膨胀。
      */
     public Mono<Integer> trimLogsIfNeeded(int maxCount) {

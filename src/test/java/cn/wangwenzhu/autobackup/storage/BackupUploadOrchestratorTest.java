@@ -52,6 +52,17 @@ class BackupUploadOrchestratorTest {
         maxLogCountSupplier = () -> Mono.just(200);
 
         when(uploadLogService.trimLogsIfNeeded(anyInt())).thenReturn(Mono.just(0));
+        when(uploadLogService.hasActiveUpload(anyString(), any())).thenAnswer(inv -> {
+            String backupName = inv.getArgument(0);
+            StorageChannelType channel = inv.getArgument(1);
+            boolean active = logStore.values().stream()
+                .anyMatch(r -> r.getSpec() != null
+                    && backupName.equals(r.getSpec().getBackupName())
+                    && channel == r.getSpec().getChannel()
+                    && (r.getSpec().getStatus() == UploadStatus.PENDING
+                        || r.getSpec().getStatus() == UploadStatus.UPLOADING));
+            return Mono.just(active);
+        });
 
         when(uploadLogService.createLog(anyString(), anyString(), anyString(), anyLong(), any()))
             .thenAnswer(inv -> {
@@ -246,6 +257,47 @@ class BackupUploadOrchestratorTest {
                 assertThat(err).isInstanceOf(StorageException.class);
                 assertThat(((StorageException) err).getErrorCode())
                     .isEqualTo("LOCAL_FILE_NOT_FOUND");
+            })
+            .verify();
+    }
+
+    @Test
+    void retryUploadAsync_returnsUploadingImmediatelyAndRejectsConcurrentDuplicate() throws Exception {
+        Path file = backupRoot.resolve("halo-backup-async.zip");
+        Files.writeString(file, "backup-data");
+
+        BackupUploadLog failedLog = new BackupUploadLog();
+        Metadata meta = new Metadata();
+        meta.setName("log-failed-async");
+        failedLog.setMetadata(meta);
+        failedLog.getSpec().setBackupName("backup-async");
+        failedLog.getSpec().setBackupFilename(file.getFileName().toString());
+        failedLog.getSpec().setChannel(StorageChannelType.BAIDU_NETDISK);
+        failedLog.getSpec().setStatus(UploadStatus.FAILED);
+        logStore.put(meta.getName(), failedLog);
+
+        BackupStorageProvider slowProvider = mock(BackupStorageProvider.class);
+        when(slowProvider.channelType()).thenReturn(StorageChannelType.BAIDU_NETDISK);
+        when(slowProvider.maxFileSizeBytes()).thenReturn(4L * 1024 * 1024 * 1024);
+        when(slowProvider.getRetentionPolicy()).thenReturn(Mono.just(RetentionPolicy.none()));
+        when(slowProvider.uploadFile(any(), anyString()))
+            .thenReturn(Mono.delay(Duration.ofMillis(200))
+                .thenReturn(new StorageUploadResult("/apps/demo/halo-backup-async.zip", 11L)));
+
+        BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
+            List.of(slowProvider), uploadLogService, backupRootGetter, maxLogCountSupplier,
+            0, Duration.ofMillis(5), 0);
+
+        BackupUploadLog accepted = orchestrator.retryUploadAsync("log-failed-async").block();
+        assertThat(accepted).isNotNull();
+        assertThat(accepted.getSpec().getStatus()).isEqualTo(UploadStatus.UPLOADING);
+
+        // Second immediate retry on the same backup/channel must be rejected
+        StepVerifier.create(orchestrator.retryUploadAsync("log-failed-async"))
+            .expectErrorSatisfies(err -> {
+                assertThat(err).isInstanceOf(StorageException.class);
+                assertThat(((StorageException) err).getErrorCode())
+                    .isEqualTo("UPLOAD_ALREADY_IN_PROGRESS");
             })
             .verify();
     }

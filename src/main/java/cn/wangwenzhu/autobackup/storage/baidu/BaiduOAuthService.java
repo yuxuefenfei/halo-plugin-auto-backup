@@ -189,9 +189,24 @@ public class BaiduOAuthService {
 
                         log.info("Refreshing Baidu Netdisk OAuth access_token");
                         return requestTokenEndpoint(uri)
+                            .map(state -> preserveRefreshTokenIfMissing(state, refreshToken))
                             .flatMap(tokenStore::save);
                     });
             });
+    }
+
+    private static BaiduTokenState preserveRefreshTokenIfMissing(
+        BaiduTokenState state, String previousRefreshToken) {
+        if (state.refreshToken() != null && !state.refreshToken().isBlank()) {
+            return state;
+        }
+        return new BaiduTokenState(
+            state.accessToken(),
+            previousRefreshToken.trim(),
+            state.expiresAt(),
+            state.updatedAt(),
+            state.scope()
+        );
     }
 
     private Mono<BaiduTokenState> requestTokenEndpoint(URI uri) {

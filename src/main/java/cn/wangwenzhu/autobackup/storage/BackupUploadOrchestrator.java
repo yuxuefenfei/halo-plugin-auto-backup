@@ -44,7 +44,7 @@ import run.halo.app.migration.Backup;
 @Service
 public class BackupUploadOrchestrator {
 
-    public static final int DEFAULT_MAX_RETRIES = 3;
+    public static final int DEFAULT_MAX_RETRIES = 1;
     public static final Duration DEFAULT_INITIAL_BACKOFF = Duration.ofSeconds(2);
     public static final int DEFAULT_MAX_TOKEN_REFRESH_RETRIES = 1;
 

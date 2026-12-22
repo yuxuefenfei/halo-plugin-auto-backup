@@ -55,6 +55,7 @@ const triggerPollUntil = ref(0);
 let pollTimer: number | null = null;
 let eventSource: EventSource | null = null;
 let sseConsecutiveErrors = 0;
+let fetchSeq = 0;
 const sseConnected = ref(false);
 const sseDegraded = ref(false);
 
@@ -230,6 +231,7 @@ async function fetchLogs(silent = false) {
   if (silent && isFetching.value) {
     return;
   }
+  const currentSeq = ++fetchSeq;
   isFetching.value = true;
   if (!silent) {
     loading.value = true;
@@ -241,6 +243,9 @@ async function fetchLogs(silent = false) {
       channel: selectedChannel.value || undefined,
       status: selectedStatus.value || undefined,
     });
+    if (currentSeq !== fetchSeq) {
+      return;
+    }
     logs.value = res.items || [];
     total.value = res.total || 0;
     if (detailModalVisible.value && activeLog.value) {
@@ -250,15 +255,17 @@ async function fetchLogs(silent = false) {
       }
     }
   } catch (err) {
-    if (!silent) {
+    if (currentSeq === fetchSeq && !silent) {
       Toast.error(extractErrorMessage(err, "加载上传日志失败"));
     }
   } finally {
-    isFetching.value = false;
-    if (!silent) {
-      loading.value = false;
+    if (currentSeq === fetchSeq) {
+      isFetching.value = false;
+      if (!silent) {
+        loading.value = false;
+      }
+      syncPolling();
     }
-    syncPolling();
   }
 }
 

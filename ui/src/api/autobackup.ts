@@ -30,7 +30,6 @@ export interface UpdateBaiduConfigRequest {
   enabled: boolean;
   appKey: string;
   secretKey?: string;
-  clearSecretKey?: boolean;
   appName: string;
   remoteDir: string;
   retentionMode: RetentionMode;

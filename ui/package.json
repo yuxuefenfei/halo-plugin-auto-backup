@@ -9,11 +9,9 @@
     "prettier": "prettier --write src/"
   },
   "dependencies": {
-    "@halo-dev/api-client": "^2.17.0",
     "@halo-dev/components": "^2.17.0",
     "@halo-dev/console-shared": "^2.17.0",
     "axios": "1.7.4",
-    "canvas-confetti": "^1.9.3",
     "vue": "^3.4.31"
   },
   "devDependencies": {
@@ -21,7 +19,6 @@
     "@iconify/json": "^2.2.224",
     "@rushstack/eslint-patch": "^1.10.3",
     "@tsconfig/node20": "^20.1.4",
-    "@types/canvas-confetti": "^1.6.4",
     "@types/jsdom": "^21.1.7",
     "@types/node": "^20.14.9",
     "@vitejs/plugin-vue": "^5.0.5",

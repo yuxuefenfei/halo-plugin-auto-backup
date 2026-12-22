@@ -39,7 +39,6 @@ class BaiduNetdiskConfigServiceTest {
             jackson3.readValue(payload, BaiduNetdiskConfigService.UpdateBaiduConfigRequest.class);
 
         assertThat(req.enabled()).isFalse();
-        assertThat(req.clearSecretKey()).isNull();
 
         ReactiveExtensionClient client = mock(ReactiveExtensionClient.class);
         BaiduTokenStore tokenStore = mock(BaiduTokenStore.class);
@@ -81,7 +80,7 @@ class BaiduNetdiskConfigServiceTest {
             client, new AutoBackupConfiguration().autoBackupObjectMapper(), tokenStore);
         BaiduNetdiskConfigService.UpdateBaiduConfigRequest req =
             new BaiduNetdiskConfigService.UpdateBaiduConfigRequest(
-                false, "key-1", "sec-1", false, "Halo", "backups/../evil", "NONE", 5, 30);
+                false, "key-1", "sec-1", "Halo", "backups/../evil", "NONE", 5, 30);
 
         assertThatThrownBy(() -> service.updateConfig(req).block())
             .isInstanceOf(IllegalArgumentException.class)
@@ -114,7 +113,7 @@ class BaiduNetdiskConfigServiceTest {
             client, new AutoBackupConfiguration().autoBackupObjectMapper(), tokenStore);
         BaiduNetdiskConfigService.UpdateBaiduConfigRequest req =
             new BaiduNetdiskConfigService.UpdateBaiduConfigRequest(
-                true, "new-key", null, false, "Halo", "halo-backups", "NONE", 5, 30);
+                true, "new-key", null, "Halo", "halo-backups", "NONE", 5, 30);
 
         BaiduNetdiskConfigService.MaskedBaiduConfig saved = service.updateConfig(req).block();
 

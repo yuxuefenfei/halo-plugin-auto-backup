@@ -71,6 +71,7 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
      */
     public Backup triggerBackupNow() {
         Backup createdBackup;
+        AutoBackupConfig config;
         synchronized (triggerLock) {
             Optional<String> packingBackupName = findInProgressManagedBackupName();
             if (packingBackupName.isPresent()) {
@@ -96,7 +97,7 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
             backup.setMetadata(metadata);
             backup.getSpec().setFormat("zip");
 
-            AutoBackupConfig config = loadBaseConfigBlocking();
+            config = loadBaseConfigBlocking();
             Instant expiresAt = clock.instant().plus(calculateBackupExpiration(config));
             backup.getSpec().setExpiresAt(expiresAt);
 
@@ -111,7 +112,7 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
             log.info("Auto backup task finished creating backup {}", backupName);
         }
 
-        cleanupOldLocalBackupsSafely(createdBackup.getMetadata().getName());
+        cleanupOldLocalBackupsSafely(createdBackup.getMetadata().getName(), config);
         return createdBackup;
     }
 
@@ -186,9 +187,9 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
      * 清理超出 maxBackupCount 的本地旧备份，但跳过刚创建的备份、仍在打包中的备份（PENDING/RUNNING）
      * 以及云端处于 PENDING/UPLOADING 状态的记录，防止打包或分片上传途中文件被提前删除。
      */
-    void cleanupOldLocalBackupsSafely(String newlyCreatedBackupName) {
-        AutoBackupConfig config = loadBaseConfigBlocking();
-        int maxBackupCount = Math.max(1, config.getMaxBackupCount());
+    void cleanupOldLocalBackupsSafely(String newlyCreatedBackupName, AutoBackupConfig config) {
+        AutoBackupConfig effective = config != null ? config : loadBaseConfigBlocking();
+        int maxBackupCount = Math.max(1, effective.getMaxBackupCount());
         Set<String> activeUploadBackupNames = fetchActiveUploadBackupNames();
 
         List<Backup> backups = client.listAll(

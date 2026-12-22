@@ -60,7 +60,6 @@ public class BaiduNetdiskConfigService {
         Boolean enabled,
         String appKey,
         String secretKey,
-        Boolean clearSecretKey,
         String appName,
         String remoteDir,
         String retentionMode,
@@ -172,9 +171,7 @@ public class BaiduNetdiskConfigService {
         target.setRetentionDays(req.retentionDays() != null && req.retentionDays() > 0
             ? req.retentionDays() : 30);
 
-        if (Boolean.TRUE.equals(req.clearSecretKey())) {
-            target.setSecretKey("");
-        } else if (req.secretKey() != null && !req.secretKey().isBlank()) {
+        if (req.secretKey() != null && !req.secretKey().isBlank()) {
             target.setSecretKey(req.secretKey().trim());
         } else {
             target.setSecretKey(existing.getSecretKey() != null ? existing.getSecretKey() : "");

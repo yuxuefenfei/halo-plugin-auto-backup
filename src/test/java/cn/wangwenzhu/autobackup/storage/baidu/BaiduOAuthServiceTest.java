@@ -150,4 +150,26 @@ class BaiduOAuthServiceTest {
         var recorded = mockServer.takeRequest();
         assertThat(recorded.getPath()).contains("code=code%2Ba%2Fb%3Dc%26d");
     }
+
+    @Test
+    void refreshAccessTokenLocked_preservesExistingRefreshTokenWhenResponseOmitsIt() {
+        storedState.set(new BaiduTokenState(
+            "expired-access",
+            "existing-refresh-token",
+            Instant.parse("2026-12-16T07:00:00Z"),
+            Instant.parse("2026-11-16T07:00:00Z"),
+            "basic,netdisk"
+        ));
+
+        mockServer.enqueue(new MockResponse()
+            .addHeader("Content-Type", "application/json")
+            .setBody("{\"access_token\":\"new-access-only\",\"expires_in\":3600,\"scope\":\"basic,netdisk\"}"));
+
+        BaiduTokenState refreshed = oauthService.refreshAccessTokenLocked().block();
+
+        assertThat(refreshed).isNotNull();
+        assertThat(refreshed.accessToken()).isEqualTo("new-access-only");
+        assertThat(refreshed.refreshToken()).isEqualTo("existing-refresh-token");
+        assertThat(storedState.get().refreshToken()).isEqualTo("existing-refresh-token");
+    }
 }

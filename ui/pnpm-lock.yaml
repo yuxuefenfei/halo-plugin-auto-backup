@@ -8,9 +8,6 @@ importers:
 
   .:
     dependencies:
-      '@halo-dev/api-client':
-        specifier: ^2.17.0
-        version: 2.17.0(axios@1.7.4)
       '@halo-dev/components':
         specifier: ^2.17.0
         version: 2.17.0(vue-router@4.2.5(vue@3.4.31(typescript@5.5.3)))(vue@3.4.31(typescript@5.5.3))
@@ -20,9 +17,6 @@ importers:
       axios:
         specifier: 1.7.4
         version: 1.7.4
-      canvas-confetti:
-        specifier: ^1.9.3
-        version: 1.9.3
       vue:
         specifier: ^3.4.31
         version: 3.4.31(typescript@5.5.3)
@@ -39,9 +33,6 @@ importers:
       '@tsconfig/node20':
         specifier: ^20.1.4
         version: 20.1.4
-      '@types/canvas-confetti':
-        specifier: ^1.6.4
-        version: 1.6.4
       '@types/jsdom':
         specifier: ^21.1.7
         version: 21.1.7
@@ -485,9 +476,6 @@ packages:
   '@tsconfig/node20@20.1.4':
     resolution: {integrity: sha512-sqgsT69YFeLWf5NtJ4Xq/xAF8p4ZQHlmGW74Nu2tD4+g5fAsposc4ZfaaPixVu4y01BEiDCWLRDCvDM5JOsRxg==}
 
-  '@types/canvas-confetti@1.6.4':
-    resolution: {integrity: sha512-fNyZ/Fdw/Y92X0vv7B+BD6ysHL4xVU5dJcgzgxLdGbn8O3PezZNIJpml44lKM0nsGur+o/6+NZbZeNTt00U1uA==}
-
   '@types/estree@1.0.5':
     resolution: {integrity: sha512-/kYRxGDLWzHOB7q+wtSUQlFrtcdUccpfy+X+9iMBpHK8QLLhx2wIPYuS5DYtR9Wa/YlZAbIovy7qVdB1Aq6Lyw==}
 
@@ -758,9 +746,6 @@ packages:
   callsites@3.1.0:
     resolution: {integrity: sha512-P8BjAsXvZS+VIDUI11hHCQEv74YT67YUi5JJFNWIqL235sBmjX4+qx9Muvls5ivyNENctx46xQLQ3aTuE7ssaQ==}
     engines: {node: '>=6'}
-
-  canvas-confetti@1.9.3:
-    resolution: {integrity: sha512-rFfTURMvmVEX1gyXFgn5QMn81bYk70qa0HLzcIOSVEyl57n6o9ItHeBtUSWdvKAPY0xlvBHno4/v3QPrT83q9g==}
 
   chai@4.4.1:
     resolution: {integrity: sha512-13sOfMv2+DWduEU+/xbun3LScLoqN17nBeTLUsmDfKdoiC1fr0n9PU4guu4AhRcOVFk/sW8LyZWHuhWtQZiF+g==}
@@ -2218,8 +2203,6 @@ snapshots:
 
   '@tsconfig/node20@20.1.4': {}
 
-  '@types/canvas-confetti@1.6.4': {}
-
   '@types/estree@1.0.5': {}
 
   '@types/estree@1.0.6': {}
@@ -2546,8 +2529,6 @@ snapshots:
   call-me-maybe@1.0.2: {}
 
   callsites@3.1.0: {}
-
-  canvas-confetti@1.9.3: {}
 
   chai@4.4.1:
     dependencies:

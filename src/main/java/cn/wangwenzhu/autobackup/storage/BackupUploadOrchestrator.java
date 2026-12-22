@@ -569,7 +569,7 @@ public class BackupUploadOrchestrator {
             .flatMap(uploadResult -> retentionCleaner.cleanup(provider, remoteFilename)
                 .flatMap(cleanedCount -> {
                     Instant finishedAt = Instant.now();
-                    long durationMs = Duration.between(startedAt, finishedAt).toMillis();
+                    long durationMs = Math.max(0L, Duration.between(startedAt, finishedAt).toMillis());
                     log.info("Cloud backup upload succeeded batch={} channel={} "
                             + "remotePath={} retries={} durationMs={} cleaned={}",
                         batchId, provider.channelType(), uploadResult.remotePath(),
@@ -641,7 +641,7 @@ public class BackupUploadOrchestrator {
     private Mono<BackupUploadLog> markFailed(String logName, String backupFilename,
         long fileSize, Instant startedAt, int retries, Throwable err) {
         Instant finishedAt = Instant.now();
-        long durationMs = Duration.between(startedAt, finishedAt).toMillis();
+        long durationMs = Math.max(0L, Duration.between(startedAt, finishedAt).toMillis());
         String errorCode = extractErrorCode(err);
         String sanitizedMsg = SecretMasker.sanitize(
             err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName());

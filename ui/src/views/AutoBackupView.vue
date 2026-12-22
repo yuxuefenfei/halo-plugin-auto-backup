@@ -56,6 +56,8 @@ let pollTimer: number | null = null;
 let eventSource: EventSource | null = null;
 let sseConsecutiveErrors = 0;
 let fetchSeq = 0;
+let pendingSilentRefresh = false;
+let unmounted = false;
 const sseConnected = ref(false);
 const sseDegraded = ref(false);
 
@@ -229,8 +231,10 @@ function handleVisibilityChange() {
 
 async function fetchLogs(silent = false) {
   if (silent && isFetching.value) {
+    pendingSilentRefresh = true;
     return;
   }
+  pendingSilentRefresh = false;
   const currentSeq = ++fetchSeq;
   isFetching.value = true;
   if (!silent) {
@@ -264,7 +268,12 @@ async function fetchLogs(silent = false) {
       if (!silent) {
         loading.value = false;
       }
-      syncPolling();
+      if (!unmounted && pendingSilentRefresh) {
+        pendingSilentRefresh = false;
+        void fetchLogs(true);
+      } else {
+        syncPolling();
+      }
     }
   }
 }
@@ -441,6 +450,8 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  unmounted = true;
+  pendingSilentRefresh = false;
   closeEventStream();
   stopPolling();
   document.removeEventListener("visibilitychange", handleVisibilityChange);

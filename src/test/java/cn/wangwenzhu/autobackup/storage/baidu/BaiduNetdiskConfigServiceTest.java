@@ -121,4 +121,25 @@ class BaiduNetdiskConfigServiceTest {
         assertThat(saved.appKey()).isEqualTo("new-key");
         verify(tokenStore).clear();
     }
+
+    @Test
+    void updateConfig_rejectsInvalidPathCharactersInAppName() {
+        ReactiveExtensionClient client = mock(ReactiveExtensionClient.class);
+        BaiduTokenStore tokenStore = mock(BaiduTokenStore.class);
+        when(client.fetch(eq(Secret.class), eq(BaiduNetdiskConfigService.CONFIG_SECRET_NAME)))
+            .thenReturn(Mono.empty());
+
+        BaiduNetdiskConfigService service = new BaiduNetdiskConfigService(
+            client, new AutoBackupConfiguration().autoBackupObjectMapper(), tokenStore);
+        BaiduNetdiskConfigService.UpdateBaiduConfigRequest req =
+            new BaiduNetdiskConfigService.UpdateBaiduConfigRequest(
+                false, "key-1", "sec-1", "halo/../evil", "halo-backups", "NONE", 5, 30);
+
+        assertThatThrownBy(() -> service.updateConfig(req).block())
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("appName");
+
+        verify(client, never()).create(any());
+        verify(client, never()).update(any());
+    }
 }

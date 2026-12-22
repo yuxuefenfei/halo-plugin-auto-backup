@@ -137,8 +137,10 @@ public class AutoBackupEndpoint implements CustomEndpoint {
             .map(event -> ServerSentEvent.<UploadProgressHub.UploadEvent>builder(event)
                 .event("upload-event")
                 .build());
+        Flux<ServerSentEvent<UploadProgressHub.UploadEvent>> boundedHeartbeats =
+            heartbeats.takeUntilOther(progressHub.subscribe().ignoreElements());
         Flux<ServerSentEvent<UploadProgressHub.UploadEvent>> stream =
-            Flux.concat(Flux.just(connected), Flux.merge(events, heartbeats));
+            Flux.concat(Flux.just(connected), Flux.merge(events, boundedHeartbeats));
 
         return ServerResponse.ok()
             .contentType(MediaType.TEXT_EVENT_STREAM)

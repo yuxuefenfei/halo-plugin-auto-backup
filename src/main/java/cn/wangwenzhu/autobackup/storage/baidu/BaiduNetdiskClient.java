@@ -113,14 +113,11 @@ public class BaiduNetdiskClient {
             .toUri();
 
         return exchangeJson(webClient.get().uri(uri), "uinfo")
-            .map(node -> {
-                checkBaiduErrno(node, "uinfo");
-                return new UserInfo(
-                    node.path("baidu_name").asText(""),
-                    node.path("netdisk_name").asText(""),
-                    node.path("vip_type").asInt(0)
-                );
-            });
+            .map(node -> new UserInfo(
+                node.path("baidu_name").asText(""),
+                node.path("netdisk_name").asText(""),
+                node.path("vip_type").asInt(0)
+            ));
     }
 
     /**
@@ -242,9 +239,7 @@ public class BaiduNetdiskClient {
                 .contentType(MediaType.APPLICATION_FORM_URLENCODED)
                 .body(BodyInserters.fromFormData(form)),
             "filemanager:delete"
-        )
-            .doOnNext(node -> checkBaiduErrno(node, "filemanager:delete"))
-            .then();
+        ).then();
     }
 
     private record UploadPlan(long fileSize, List<String> blockMd5s) {
@@ -308,7 +303,6 @@ public class BaiduNetdiskClient {
             "precreate"
         )
             .map(node -> {
-                checkBaiduErrno(node, "precreate");
                 int returnType = node.path("return_type").asInt(1);
                 String uploadId = node.path("uploadid").asText("");
                 String rapidPath = node.path("path").asText(remotePath);
@@ -486,7 +480,6 @@ public class BaiduNetdiskClient {
             apiName
         )
             .doOnNext(node -> {
-                checkBaiduErrno(node, apiName);
                 String returnedMd5 = node.path("md5").asText("");
                 if (!returnedMd5.isBlank()
                     && !returnedMd5.equalsIgnoreCase(expectedMd5)) {
@@ -526,7 +519,8 @@ public class BaiduNetdiskClient {
             while (buf.hasRemaining()) {
                 int read = channel.read(buf, pos);
                 if (read < 0) {
-                    break;
+                    throw new IOException("备份文件在分片读取期间发生截断或长度变化: "
+                        + localFile.getFileName());
                 }
                 pos += read;
             }
@@ -559,7 +553,6 @@ public class BaiduNetdiskClient {
             "create"
         )
             .map(node -> {
-                checkBaiduErrno(node, "create");
                 String finalPath = node.path("path").asText(remotePath);
                 long finalSize = node.path("size").asLong(fileSize);
                 return new StorageUploadResult(finalPath, finalSize);

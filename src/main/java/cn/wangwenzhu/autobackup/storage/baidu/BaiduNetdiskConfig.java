@@ -34,7 +34,7 @@ public class BaiduNetdiskConfig {
      * 拼接规范化的百度网盘远端基础目录：/apps/{appName}/{remoteDir}。
      */
     public String buildRemoteBaseDir() {
-        String cleanAppName = sanitizeSegment(appName);
+        String cleanAppName = validateAppName(appName);
         if (cleanAppName.isEmpty()) {
             throw new IllegalArgumentException("未配置百度网盘开放平台应用名称（appName）");
         }
@@ -48,6 +48,20 @@ public class BaiduNetdiskConfig {
 
     public String buildRemoteFilePath(String filename) {
         return buildRemoteBaseDir() + "/" + sanitizeSegment(filename);
+    }
+
+    public static String validateAppName(String value) {
+        if (value == null) {
+            return "";
+        }
+        String trimmed = value.trim();
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        if (trimmed.contains("/") || trimmed.contains("\\") || trimmed.contains("..")) {
+            throw new IllegalArgumentException("应用名称（appName）不能包含 '/'、'\\' 或 '..'");
+        }
+        return trimmed;
     }
 
     private static String sanitizeSegment(String value) {

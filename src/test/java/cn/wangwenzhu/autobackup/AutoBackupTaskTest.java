@@ -151,6 +151,25 @@ class AutoBackupTaskTest {
             .isEqualTo(FIXED_NOW.plus(Duration.ofDays(18)));
     }
 
+    @Test
+    void triggerBackupNow_swallowsLocalCleanupDeleteErrors() {
+        when(baseConfigService.getConfig())
+            .thenReturn(Mono.just(new AutoBackupConfig("DAY", 3, 1)));
+        Backup newer = managedBackup("backup-newer", Backup.Phase.SUCCEEDED,
+            FIXED_NOW.minus(Duration.ofHours(2)));
+        Backup older = managedBackup("backup-older", Backup.Phase.SUCCEEDED,
+            FIXED_NOW.minus(Duration.ofDays(2)));
+        when(client.listAll(eq(Backup.class), any(ListOptions.class), any(Sort.class)))
+            .thenReturn(List.of(newer, older));
+        doThrow(new IllegalStateException("already deleted")).when(client).delete(older);
+
+        Backup created = task.triggerBackupNow();
+
+        assertThat(created).isNotNull();
+        verify(client).create(created);
+        verify(client).delete(older);
+    }
+
     private static Backup managedBackup(String name, Backup.Phase phase, Instant createdAt) {
         Metadata metadata = new Metadata();
         metadata.setName(name);

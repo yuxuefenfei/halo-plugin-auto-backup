@@ -188,30 +188,41 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
      * 以及云端处于 PENDING/UPLOADING 状态的记录，防止打包或分片上传途中文件被提前删除。
      */
     void cleanupOldLocalBackupsSafely(String newlyCreatedBackupName, AutoBackupConfig config) {
-        AutoBackupConfig effective = config != null ? config : loadBaseConfigBlocking();
-        int maxBackupCount = Math.max(1, effective.getMaxBackupCount());
-        Set<String> activeUploadBackupNames = fetchActiveUploadBackupNames();
+        try {
+            AutoBackupConfig effective = config != null ? config : loadBaseConfigBlocking();
+            int maxBackupCount = Math.max(1, effective.getMaxBackupCount());
+            Set<String> activeUploadBackupNames = fetchActiveUploadBackupNames();
 
-        List<Backup> backups = client.listAll(
-            Backup.class,
-            ListOptions.builder().fieldQuery(Queries.empty()).build(),
-            Sort.by(Sort.Order.desc("metadata.creationTimestamp"))
-        );
+            List<Backup> backups = client.listAll(
+                Backup.class,
+                ListOptions.builder().fieldQuery(Queries.empty()).build(),
+                Sort.by(Sort.Order.desc("metadata.creationTimestamp"))
+            );
 
-        backups.stream()
-            .skip(maxBackupCount)
-            .filter(b -> b.getMetadata() != null && b.getMetadata().getName() != null)
-            .filter(b -> !b.getMetadata().getName().equals(newlyCreatedBackupName))
-            .filter(b -> !isBackupInProgress(b))
-            .filter(b -> {
-                boolean uploading = activeUploadBackupNames.contains(b.getMetadata().getName());
-                if (uploading) {
-                    log.info("Skipping local cleanup for backup {} because cloud upload is in progress",
-                        b.getMetadata().getName());
-                }
-                return !uploading;
-            })
-            .forEach(client::delete);
+            backups.stream()
+                .skip(maxBackupCount)
+                .filter(b -> b.getMetadata() != null && b.getMetadata().getName() != null)
+                .filter(b -> !b.getMetadata().getName().equals(newlyCreatedBackupName))
+                .filter(b -> !isBackupInProgress(b))
+                .filter(b -> {
+                    boolean uploading = activeUploadBackupNames.contains(b.getMetadata().getName());
+                    if (uploading) {
+                        log.info("Skipping local cleanup for backup {} because cloud upload is in progress",
+                            b.getMetadata().getName());
+                    }
+                    return !uploading;
+                })
+                .forEach(oldBackup -> {
+                    try {
+                        client.delete(oldBackup);
+                    } catch (Exception e) {
+                        log.warn("Failed to delete old local backup {}: {}",
+                            oldBackup.getMetadata().getName(), SecretMasker.sanitize(e.getMessage()));
+                    }
+                });
+        } catch (Exception e) {
+            log.warn("Failed to clean up old local backups: {}", SecretMasker.sanitize(e.getMessage()));
+        }
     }
 
     static Duration calculateBackupExpiration(AutoBackupConfig config) {

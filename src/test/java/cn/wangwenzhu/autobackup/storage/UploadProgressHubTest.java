@@ -43,4 +43,17 @@ class UploadProgressHubTest {
 
         assertThat(hub.getProgress(logName)).isNull();
     }
+
+    @Test
+    void shutdown_completesSubscribersAndClearsProgressSnapshots() {
+        UploadProgressHub hub = new UploadProgressHub();
+        hub.publishProgress("upload-log-1", UploadProgress.hashing(1024L));
+
+        StepVerifier.create(hub.subscribe())
+            .then(hub::shutdown)
+            .expectComplete()
+            .verify(Duration.ofSeconds(3));
+
+        assertThat(hub.getProgress("upload-log-1")).isNull();
+    }
 }

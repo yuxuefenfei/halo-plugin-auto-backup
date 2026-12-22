@@ -72,12 +72,12 @@ public class RemoteBackupRetentionCleaner {
                                     return Mono.just(0);
                                 }))
                             .reduce(0, Integer::sum);
-                    })
-                    .onErrorResume(err -> {
-                        log.warn("Remote backup cleanup skipped due to list error on {}: {}",
-                            provider.channelType(), SecretMasker.sanitize(err.getMessage()));
-                        return Mono.just(0);
                     });
+            })
+            .onErrorResume(err -> {
+                log.warn("Remote backup cleanup skipped due to error on {}: {}",
+                    provider.channelType(), SecretMasker.sanitize(err.getMessage()));
+                return Mono.just(0);
             });
     }
 }

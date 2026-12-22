@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
@@ -82,33 +83,39 @@ public class BaiduNetdiskConfigService {
         if (req == null) {
             return Mono.error(StorageException.nonRetryable("INVALID_REQUEST", "配置请求不能为空"));
         }
-        return getConfig()
-            .flatMap(existing -> {
+        return client.fetch(Secret.class, CONFIG_SECRET_NAME)
+            .map(Optional::of)
+            .defaultIfEmpty(Optional.empty())
+            .flatMap(optSecret -> {
+                BaiduNetdiskConfig existing = optSecret
+                    .map(this::parseFromSecret)
+                    .orElseGet(BaiduNetdiskConfig::new);
                 BaiduNetdiskConfig merged = mergeConfig(existing, req);
+                BaiduNetdiskConfig.validateAppName(merged.getAppName());
                 BaiduNetdiskConfig.validateRemoteDir(merged.getRemoteDir());
                 boolean appKeyChanged = isAppKeyChanged(existing.getAppKey(), merged.getAppKey());
                 String serialized = serializeConfig(merged);
-                return client.fetch(Secret.class, CONFIG_SECRET_NAME)
-                    .flatMap(secret -> {
-                        populateSecret(secret, serialized);
-                        return client.update(secret).thenReturn(merged);
-                    })
-                    .switchIfEmpty(Mono.defer(() -> {
-                        Secret secret = new Secret();
-                        Metadata metadata = new Metadata();
-                        metadata.setName(CONFIG_SECRET_NAME);
-                        secret.setMetadata(metadata);
-                        secret.setType(Secret.SECRET_TYPE_OPAQUE);
-                        populateSecret(secret, serialized);
-                        return client.create(secret).thenReturn(merged);
-                    }))
-                    .flatMap(saved -> {
-                        if (appKeyChanged && tokenStore != null) {
-                            log.info("Baidu Netdisk AppKey changed, clearing existing OAuth token");
-                            return tokenStore.clear().thenReturn(saved);
-                        }
-                        return Mono.just(saved);
-                    });
+                Mono<BaiduNetdiskConfig> saveMono;
+                if (optSecret.isPresent()) {
+                    Secret secret = optSecret.get();
+                    populateSecret(secret, serialized);
+                    saveMono = client.update(secret).thenReturn(merged);
+                } else {
+                    Secret secret = new Secret();
+                    Metadata metadata = new Metadata();
+                    metadata.setName(CONFIG_SECRET_NAME);
+                    secret.setMetadata(metadata);
+                    secret.setType(Secret.SECRET_TYPE_OPAQUE);
+                    populateSecret(secret, serialized);
+                    saveMono = client.create(secret).thenReturn(merged);
+                }
+                return saveMono.flatMap(saved -> {
+                    if (appKeyChanged && tokenStore != null) {
+                        log.info("Baidu Netdisk AppKey changed, clearing existing OAuth token");
+                        return tokenStore.clear().thenReturn(saved);
+                    }
+                    return Mono.just(saved);
+                });
             })
             .map(this::toMasked);
     }

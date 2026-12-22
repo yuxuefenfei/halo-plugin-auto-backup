@@ -1,6 +1,7 @@
 package cn.wangwenzhu.autobackup.storage;
 
 import cn.wangwenzhu.autobackup.log.UploadStatus;
+import jakarta.annotation.PreDestroy;
 import java.time.Instant;
 import java.util.concurrent.ConcurrentHashMap;
 import lombok.extern.slf4j.Slf4j;
@@ -69,6 +70,12 @@ public class UploadProgressHub {
      */
     public Flux<UploadEvent> subscribe() {
         return sink.asFlux();
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        activeProgress.clear();
+        sink.tryEmitComplete();
     }
 
     private void emit(UploadEvent event) {

@@ -15,7 +15,7 @@ spec:
   repo: https://github.com/yuxuefenfei/halo-plugin-auto-backup
   issues: https://github.com/yuxuefenfei/halo-plugin-auto-backup/issues
   displayName: "自动备份插件"
-  description: "支持按天/小时进行自动备份、自动删除冗余备份"
+  description: "支持按天/小时定时自动备份、自动清理冗余备份，并可选流式分片上传至百度网盘"
   license:
     - name: "GPL-3.0"
       url: "https://github.com/yuxuefenfei/halo-plugin-auto-backup/blob/main/LICENSE"

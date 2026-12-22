@@ -9,11 +9,11 @@ import cn.wangwenzhu.autobackup.storage.StorageChannelType;
 import cn.wangwenzhu.autobackup.storage.UploadProgress;
 import cn.wangwenzhu.autobackup.storage.UploadProgressHub;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.IntStream;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springdoc.core.fn.builders.apiresponse.Builder;
@@ -72,12 +72,6 @@ public class AutoBackupEndpoint implements CustomEndpoint {
     @Override
     public RouterFunction<ServerResponse> endpoint() {
         return SpringdocRouteBuilder.route()
-            .GET("/config-interval", this::interval,
-                builder -> builder.operationId("intervalMapping")
-                    .description("Get backup interval options")
-                    .tag(EndpointSupport.API_TAG)
-                    .response(Builder.responseBuilder()
-                        .implementation(ListResult.generateGenericClass(IntervalVo.class))))
             .GET("/base-config", this::getBaseConfig,
                 builder -> builder.operationId("getBaseAutoBackupConfig")
                     .description("Get base auto-backup settings")
@@ -111,13 +105,6 @@ public class AutoBackupEndpoint implements CustomEndpoint {
             .build();
     }
 
-    private Mono<ServerResponse> interval(ServerRequest request) {
-        var list = IntStream.rangeClosed(1, 30)
-            .mapToObj(value -> new IntervalVo(String.valueOf(value), value))
-            .toList();
-        return ServerResponse.ok()
-            .bodyValue(new ListResult<>(1, list.size(), list.size(), list));
-    }
 
     private Mono<ServerResponse> getBaseConfig(ServerRequest request) {
         return baseConfigService.getConfig()
@@ -227,10 +214,9 @@ public class AutoBackupEndpoint implements CustomEndpoint {
     }
 
     private boolean isLocalBackupFileExists(String filename) {
-        if (filename == null || filename.isBlank()) {
-            return false;
-        }
-        return Files.isRegularFile(backupRootGetter.get().resolve(filename));
+        Path safePath = BackupUploadOrchestrator.tryResolveSafeLocalPath(
+            backupRootGetter.get(), filename);
+        return safePath != null && Files.isRegularFile(safePath);
     }
 
     private int parseIntParam(ServerRequest request, String name, int defaultVal) {

@@ -12,7 +12,6 @@ metadata:
 rules:
   - apiGroups: [ "autobackup.wangwenzhu.cn" ]
     resources:
-      - "config-interval"
       - "base-config"
       - "baidu-netdisk"
       - "baidu-netdisk/config"
@@ -21,6 +20,7 @@ rules:
       - "baidu-netdisk/auth-status"
       - "baidu-netdisk/test-connection"
       - "upload-logs"
+      - "upload-logs/events"
       - "upload-logs/retry"
       - "backup-and-upload"
       - "backupuploadlogs"

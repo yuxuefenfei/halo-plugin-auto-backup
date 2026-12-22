@@ -155,6 +155,7 @@ async function handleSaveConfig() {
     return;
   }
 
+  const wasAuthorized = Boolean(authStatus.value?.authorized);
   saving.value = true;
   try {
     const updated = await updateBaiduConfig({
@@ -170,7 +171,13 @@ async function handleSaveConfig() {
     maskedInfo.value = updated;
     form.secretKey = "";
     authStatus.value = await getBaiduAuthStatus();
-    Toast.success("百度网盘配置已保存");
+    if (wasAuthorized && !authStatus.value?.authorized) {
+      testResult.value = null;
+      showReauthPanel.value = true;
+      Toast.warning("AppKey 已变更，原授权已清除，请重新完成 OAuth 授权");
+    } else {
+      Toast.success("百度网盘配置已保存");
+    }
   } catch (err) {
     Toast.error(extractErrorMessage(err, "保存百度网盘配置失败"));
   } finally {

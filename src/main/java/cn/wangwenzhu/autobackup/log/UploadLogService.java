@@ -95,16 +95,26 @@ public class UploadLogService {
     }
 
     /**
-     * 查询仍在等待或上传中的备份名称集合，供本地清理流程做白名单保护。
-     * FAILED 状态不在此列，避免单次上传失败永久卡住本地磁盘回收。
+     * 查询所有仍处于 PENDING 或 UPLOADING 状态的活跃上传日志。
      */
-    public Mono<Set<String>> findActiveBackupNames() {
+    public Mono<List<BackupUploadLog>> findActiveLogs() {
         Condition activeCondition = Queries.in("spec.status",
             List.of(UploadStatus.PENDING.name(), UploadStatus.UPLOADING.name()));
         ListOptions options = ListOptions.builder().fieldQuery(activeCondition).build();
         return client.listAll(BackupUploadLog.class, options, Sort.unsorted())
-            .mapNotNull(item -> item.getSpec() != null ? item.getSpec().getBackupName() : null)
-            .collect(java.util.stream.Collectors.toSet());
+            .collectList();
+    }
+
+    /**
+     * 查询仍在等待或上传中的备份名称集合，供本地清理流程做白名单保护。
+     * FAILED 状态不在此列，避免单次上传失败永久卡住本地磁盘回收。
+     */
+    public Mono<Set<String>> findActiveBackupNames() {
+        return findActiveLogs()
+            .map(logs -> logs.stream()
+                .map(item -> item.getSpec() != null ? item.getSpec().getBackupName() : null)
+                .filter(name -> name != null && !name.isBlank())
+                .collect(java.util.stream.Collectors.toSet()));
     }
 
     /**

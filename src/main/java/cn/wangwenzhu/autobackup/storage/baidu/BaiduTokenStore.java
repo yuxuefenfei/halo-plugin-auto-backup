@@ -51,6 +51,15 @@ public class BaiduTokenStore {
             }));
     }
 
+    /**
+     * 清除已持久化的 OAuth Token Secret（例如切换 AppKey 时避免残留旧凭据）。
+     */
+    public Mono<Void> clear() {
+        return client.fetch(Secret.class, SECRET_NAME)
+            .flatMap(client::delete)
+            .then();
+    }
+
     private void populateSecret(Secret secret, BaiduTokenState state) {
         Map<String, String> stringData = new HashMap<>();
         if (state.accessToken() != null) {

@@ -57,6 +57,10 @@ public class BaiduNetdiskConfig {
         return value.trim().replaceAll("^/+|/+$", "");
     }
 
+    public static String validateRemoteDir(String value) {
+        return sanitizeSubPath(value);
+    }
+
     private static String sanitizeSubPath(String value) {
         if (value == null) {
             return "";

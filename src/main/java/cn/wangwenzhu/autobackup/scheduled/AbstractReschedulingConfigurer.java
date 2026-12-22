@@ -1,5 +1,6 @@
 package cn.wangwenzhu.autobackup.scheduled;
 
+import jakarta.annotation.PreDestroy;
 import java.time.Instant;
 import javax.annotation.Nonnull;
 import org.springframework.scheduling.Trigger;
@@ -11,11 +12,13 @@ import org.springframework.scheduling.config.TriggerTask;
 
 public abstract class AbstractReschedulingConfigurer implements SchedulingConfigurer {
 
+    private final Object scheduleLock = new Object();
+
     private ScheduledTaskRegistrar taskRegistrar;
 
     private ScheduledTask scheduledTask;
 
-    private boolean immediate;
+    private volatile boolean immediate;
 
     public AbstractReschedulingConfigurer(boolean immediate) {
         this.immediate = immediate;
@@ -25,26 +28,34 @@ public abstract class AbstractReschedulingConfigurer implements SchedulingConfig
 
     @Override
     public void configureTasks(@Nonnull ScheduledTaskRegistrar taskRegistrar) {
-        this.taskRegistrar = taskRegistrar;
-
-        Task task = configureTask();
-        if (task instanceof TriggerTask target) {
-            this.scheduledTask = taskRegistrar.scheduleTriggerTask(warpTask(target));
-        }
-    }
-
-    public void rescheduleTask(boolean immediate) {
-        if (scheduledTask != null) {
-            Task task = scheduledTask.getTask();
+        synchronized (scheduleLock) {
+            this.taskRegistrar = taskRegistrar;
+            Task task = configureTask();
             if (task instanceof TriggerTask target) {
-                cancelTask();
-                this.immediate = immediate;
-                this.scheduledTask = taskRegistrar.scheduleTriggerTask(target);
+                this.scheduledTask = taskRegistrar.scheduleTriggerTask(wrapTask(target));
             }
         }
     }
 
-    private TriggerTask warpTask(TriggerTask task) {
+    public void rescheduleTask(boolean immediate) {
+        synchronized (scheduleLock) {
+            if (scheduledTask != null && taskRegistrar != null) {
+                Task task = scheduledTask.getTask();
+                if (task instanceof TriggerTask target) {
+                    cancelTaskLocked();
+                    this.immediate = immediate;
+                    this.scheduledTask = taskRegistrar.scheduleTriggerTask(target);
+                }
+            }
+        }
+    }
+
+    @PreDestroy
+    public void destroy() {
+        cancelTask();
+    }
+
+    private TriggerTask wrapTask(TriggerTask task) {
         return new TriggerTask(() -> {
             if (!immediate) {
                 immediate = true;
@@ -55,15 +66,21 @@ public abstract class AbstractReschedulingConfigurer implements SchedulingConfig
         }, triggerContext -> {
             Trigger trigger = task.getTrigger();
 
-            Instant nextedExecution = trigger.nextExecution(triggerContext);
-            if (nextedExecution == null) {
+            Instant nextExecution = trigger.nextExecution(triggerContext);
+            if (nextExecution == null) {
                 cancelTask();
             }
-            return nextedExecution;
+            return nextExecution;
         });
     }
 
     private void cancelTask() {
+        synchronized (scheduleLock) {
+            cancelTaskLocked();
+        }
+    }
+
+    private void cancelTaskLocked() {
         if (scheduledTask != null) {
             scheduledTask.cancel();
         }

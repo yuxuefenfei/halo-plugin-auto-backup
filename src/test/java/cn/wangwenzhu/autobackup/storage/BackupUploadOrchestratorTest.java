@@ -433,6 +433,18 @@ class BackupUploadOrchestratorTest {
         assertThat(created.getSpec().getBackupFilename()).isEqualTo(file.getFileName().toString());
     }
 
+    @Test
+    void tryResolveSafeLocalPath_rejectsPathTraversal() {
+        assertThat(BackupUploadOrchestrator.tryResolveSafeLocalPath(backupRoot, "halo-backup-1.zip"))
+            .isNotNull();
+        assertThat(BackupUploadOrchestrator.tryResolveSafeLocalPath(backupRoot, "../secret.zip"))
+            .isNull();
+        assertThat(BackupUploadOrchestrator.tryResolveSafeLocalPath(backupRoot, "..\\secret.zip"))
+            .isNull();
+        assertThat(BackupUploadOrchestrator.tryResolveSafeLocalPath(backupRoot, "."))
+            .isNull();
+    }
+
     private static Backup completedBackup(String name, String filename) {
         Backup backup = new Backup();
         Metadata meta = new Metadata();

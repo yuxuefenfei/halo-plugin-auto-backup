@@ -10,14 +10,12 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.lang3.time.DateUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Sort;
 import org.springframework.scheduling.config.Task;
@@ -33,6 +31,9 @@ import run.halo.app.migration.Backup;
 @Slf4j
 @Component
 public class AutoBackupTask extends AbstractReschedulingConfigurer {
+
+    public static final Duration MIN_BACKUP_EXPIRATION = Duration.ofDays(7);
+    public static final Duration MAX_BACKUP_EXPIRATION = Duration.ofDays(30);
 
     private static final Map<String, ChronoUnit> TIME_UNIT_MAPPING = Map.of(
         "HOUR", ChronoUnit.HOURS,
@@ -95,8 +96,9 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
             backup.setMetadata(metadata);
             backup.getSpec().setFormat("zip");
 
-            Date expiresAt = DateUtils.addDays(new Date(clock.millis()), 7);
-            backup.getSpec().setExpiresAt(expiresAt.toInstant());
+            AutoBackupConfig config = loadBaseConfigBlocking();
+            Instant expiresAt = clock.instant().plus(calculateBackupExpiration(config));
+            backup.getSpec().setExpiresAt(expiresAt);
 
             try {
                 client.create(backup);
@@ -209,6 +211,21 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
                 return !uploading;
             })
             .forEach(client::delete);
+    }
+
+    static Duration calculateBackupExpiration(AutoBackupConfig config) {
+        AutoBackupConfig effective = config != null ? config : BaseConfigService.defaultConfig();
+        ChronoUnit unit = TIME_UNIT_MAPPING.getOrDefault(effective.getTimeUnit(), ChronoUnit.DAYS);
+        int interval = Math.max(1, effective.getInterval());
+        int maxBackupCount = Math.max(1, effective.getMaxBackupCount());
+        Duration retentionWindow = Duration.of(interval, unit).multipliedBy(maxBackupCount + 1L);
+        if (retentionWindow.compareTo(MIN_BACKUP_EXPIRATION) < 0) {
+            return MIN_BACKUP_EXPIRATION;
+        }
+        if (retentionWindow.compareTo(MAX_BACKUP_EXPIRATION) > 0) {
+            return MAX_BACKUP_EXPIRATION;
+        }
+        return retentionWindow;
     }
 
     private static boolean isBackupInProgress(Backup backup) {

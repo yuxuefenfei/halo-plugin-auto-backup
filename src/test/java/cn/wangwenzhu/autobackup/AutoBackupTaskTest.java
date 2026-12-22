@@ -128,6 +128,29 @@ class AutoBackupTaskTest {
         verify(orchestrator).failPendingLogs(any(), eq("BACKUP_CREATE_FAILED"), any());
     }
 
+    @Test
+    void calculateBackupExpiration_clampsBetween7And30Days() {
+        assertThat(AutoBackupTask.calculateBackupExpiration(new AutoBackupConfig("HOUR", 1, 2)))
+            .isEqualTo(Duration.ofDays(7));
+        assertThat(AutoBackupTask.calculateBackupExpiration(new AutoBackupConfig("DAY", 3, 5)))
+            .isEqualTo(Duration.ofDays(18));
+        assertThat(AutoBackupTask.calculateBackupExpiration(new AutoBackupConfig("DAY", 7, 10)))
+            .isEqualTo(Duration.ofDays(30));
+    }
+
+    @Test
+    void triggerBackupNow_setsDynamicExpiresAtFromBaseConfig() {
+        when(baseConfigService.getConfig())
+            .thenReturn(Mono.just(new AutoBackupConfig("DAY", 3, 5)));
+        when(client.listAll(eq(Backup.class), any(ListOptions.class), any(Sort.class)))
+            .thenReturn(List.of());
+
+        Backup created = task.triggerBackupNow();
+
+        assertThat(created.getSpec().getExpiresAt())
+            .isEqualTo(FIXED_NOW.plus(Duration.ofDays(18)));
+    }
+
     private static Backup managedBackup(String name, Backup.Phase phase, Instant createdAt) {
         Metadata metadata = new Metadata();
         metadata.setName(name);

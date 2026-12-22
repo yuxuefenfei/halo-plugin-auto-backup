@@ -28,12 +28,16 @@ public class BaiduNetdiskConfigService {
 
     private final ReactiveExtensionClient client;
     private final ObjectMapper objectMapper;
+    private final BaiduTokenStore tokenStore;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public BaiduNetdiskConfigService(
         ReactiveExtensionClient client,
-        @Qualifier(AutoBackupConfiguration.OBJECT_MAPPER_BEAN) ObjectMapper objectMapper) {
+        @Qualifier(AutoBackupConfiguration.OBJECT_MAPPER_BEAN) ObjectMapper objectMapper,
+        BaiduTokenStore tokenStore) {
         this.client = client;
         this.objectMapper = objectMapper;
+        this.tokenStore = tokenStore;
     }
 
     public record MaskedBaiduConfig(
@@ -82,6 +86,8 @@ public class BaiduNetdiskConfigService {
         return getConfig()
             .flatMap(existing -> {
                 BaiduNetdiskConfig merged = mergeConfig(existing, req);
+                BaiduNetdiskConfig.validateRemoteDir(merged.getRemoteDir());
+                boolean appKeyChanged = isAppKeyChanged(existing.getAppKey(), merged.getAppKey());
                 String serialized = serializeConfig(merged);
                 return client.fetch(Secret.class, CONFIG_SECRET_NAME)
                     .flatMap(secret -> {
@@ -96,9 +102,24 @@ public class BaiduNetdiskConfigService {
                         secret.setType(Secret.SECRET_TYPE_OPAQUE);
                         populateSecret(secret, serialized);
                         return client.create(secret).thenReturn(merged);
-                    }));
+                    }))
+                    .flatMap(saved -> {
+                        if (appKeyChanged && tokenStore != null) {
+                            log.info("Baidu Netdisk AppKey changed, clearing existing OAuth token");
+                            return tokenStore.clear().thenReturn(saved);
+                        }
+                        return Mono.just(saved);
+                    });
             })
             .map(this::toMasked);
+    }
+
+    private static boolean isAppKeyChanged(String previousAppKey, String newAppKey) {
+        if (previousAppKey == null || previousAppKey.isBlank()) {
+            return false;
+        }
+        String normalizedNew = newAppKey != null ? newAppKey.trim() : "";
+        return !previousAppKey.trim().equals(normalizedNew);
     }
 
     private void populateSecret(Secret secret, String serializedJson) {

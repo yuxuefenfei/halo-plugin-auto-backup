@@ -20,6 +20,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -178,7 +179,14 @@ public class BackupUploadOrchestrator {
 
         String backupName = backup.getMetadata().getName();
         String filename = backup.getStatus().getFilename();
-        Path localFile = resolveLocalBackupPath(filename);
+        Path localFile;
+        try {
+            localFile = resolveLocalBackupPath(filename);
+        } catch (StorageException err) {
+            log.warn("Skip cloud upload for backup {} due to unsafe filename {}: {}",
+                backupName, filename, err.getMessage());
+            return failPendingLogs(backupName, err.getErrorCode(), err.getMessage());
+        }
 
         return Mono.zip(findEnabledProviders(), findPendingLogsSafely(backupName))
             .flatMap(tuple -> {
@@ -309,6 +317,7 @@ public class BackupUploadOrchestrator {
         return prepareRetry(logName)
             .flatMap(ctx -> {
                 Instant startedAt = Instant.now();
+                AtomicBoolean asyncDispatched = new AtomicBoolean(false);
                 return uploadLogService.createLog(
                         ctx.retryBatchId(), ctx.backupName(), ctx.backupFilename(),
                         ctx.fileSize(), ctx.provider().channelType())
@@ -320,7 +329,6 @@ public class BackupUploadOrchestrator {
                         }))
                     .doOnSuccess(uploadingLog -> {
                         if (uploadingLog == null) {
-                            inFlightKeys.remove(ctx.inFlightKey());
                             return;
                         }
                         String newLogName = uploadingLog.getMetadata().getName();
@@ -328,6 +336,7 @@ public class BackupUploadOrchestrator {
                         log.info("Dispatched async retry upload log={} batch={} backup={} channel={}",
                             newLogName, ctx.retryBatchId(), ctx.backupName(),
                             ctx.provider().channelType());
+                        asyncDispatched.set(true);
                         runUploadForLog(newLogName, ctx.retryBatchId(), ctx.backupFilename(),
                             ctx.localFile(), ctx.provider(), startedAt)
                             .flatMap(result -> trimLogsFromSettings().thenReturn(result))
@@ -339,7 +348,11 @@ public class BackupUploadOrchestrator {
                                     newLogName, SecretMasker.sanitize(err.getMessage()))
                             );
                     })
-                    .doOnError(err -> inFlightKeys.remove(ctx.inFlightKey()));
+                    .doFinally(sig -> {
+                        if (!asyncDispatched.get()) {
+                            inFlightKeys.remove(ctx.inFlightKey());
+                        }
+                    });
             });
     }
 
@@ -358,7 +371,12 @@ public class BackupUploadOrchestrator {
                         "LOCAL_FILE_NOT_FOUND",
                         "该记录尚未生成本地备份文件，无法重新上传"));
                 }
-                Path localFile = resolveLocalBackupPath(spec.getBackupFilename());
+                Path localFile;
+                try {
+                    localFile = resolveLocalBackupPath(spec.getBackupFilename());
+                } catch (StorageException err) {
+                    return Mono.error(err);
+                }
                 return Mono.fromCallable(() -> Files.isRegularFile(localFile)
                         ? Files.size(localFile) : -1L)
                     .subscribeOn(Schedulers.boundedElastic())
@@ -410,6 +428,7 @@ public class BackupUploadOrchestrator {
                                     key
                                 ));
                             })
+                            .doOnCancel(() -> inFlightKeys.remove(key))
                             .doOnError(err -> inFlightKeys.remove(key));
                     });
             });
@@ -420,7 +439,31 @@ public class BackupUploadOrchestrator {
     }
 
     private Path resolveLocalBackupPath(String filename) {
-        return backupRootGetter.get().resolve(filename);
+        Path resolved = tryResolveSafeLocalPath(backupRootGetter.get(), filename);
+        if (resolved == null) {
+            throw StorageException.nonRetryable("INVALID_BACKUP_FILENAME",
+                "非法的本地备份文件名: " + filename);
+        }
+        return resolved;
+    }
+
+    /**
+     * 解析并校验本地备份路径位于 backupRoot 目录之内，防止异常文件名引发路径穿越。
+     */
+    public static Path tryResolveSafeLocalPath(Path backupRoot, String filename) {
+        if (backupRoot == null || filename == null || filename.isBlank()) {
+            return null;
+        }
+        try {
+            Path normalizedRoot = backupRoot.toAbsolutePath().normalize();
+            Path resolved = normalizedRoot.resolve(filename).normalize();
+            if (!resolved.startsWith(normalizedRoot) || resolved.equals(normalizedRoot)) {
+                return null;
+            }
+            return resolved;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     public static String resolveRemoteFilename(String originalFilename) {
@@ -441,6 +484,13 @@ public class BackupUploadOrchestrator {
         Path localFile,
         BackupStorageProvider provider,
         BackupUploadLog existingPendingLog) {
+
+        String key = inFlightKey(backupName, provider.channelType());
+        if (!inFlightKeys.add(key)) {
+            log.info("Skip duplicate upload for backup {} on channel {}: already in progress",
+                backupName, provider.channelType());
+            return Mono.empty();
+        }
 
         Instant startedAt = Instant.now();
 
@@ -490,6 +540,7 @@ public class BackupUploadOrchestrator {
                             provider, startedAt));
                 });
             })
+            .doFinally(sig -> inFlightKeys.remove(key))
             .onErrorResume(err -> {
                 log.error("Unexpected failure while recording upload log for channel {} backup {}: {}",
                     provider.channelType(), backupName, SecretMasker.sanitize(err.getMessage()));

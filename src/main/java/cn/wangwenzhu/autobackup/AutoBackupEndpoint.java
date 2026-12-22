@@ -114,6 +114,7 @@ public class AutoBackupEndpoint implements CustomEndpoint {
 
     private Mono<ServerResponse> updateBaseConfig(ServerRequest request) {
         return request.bodyToMono(AutoBackupConfig.class)
+            .switchIfEmpty(Mono.error(new IllegalArgumentException("请求体不能为空")))
             .flatMap(baseConfigService::updateConfig)
             .doOnNext(updated -> {
                 log.info("Base auto-backup config updated, rescheduling task");

@@ -77,6 +77,7 @@ public class BaiduNetdiskEndpoint implements CustomEndpoint {
 
     private Mono<ServerResponse> updateBaiduConfig(ServerRequest request) {
         return request.bodyToMono(BaiduNetdiskConfigService.UpdateBaiduConfigRequest.class)
+            .switchIfEmpty(Mono.error(new IllegalArgumentException("请求体不能为空")))
             .flatMap(baiduConfigService::updateConfig)
             .flatMap(cfg -> ServerResponse.ok().bodyValue(cfg))
             .onErrorResume(EndpointSupport::handleError);
@@ -91,6 +92,7 @@ public class BaiduNetdiskEndpoint implements CustomEndpoint {
 
     private Mono<ServerResponse> exchangeBaiduAuthCode(ServerRequest request) {
         return request.bodyToMono(AuthCodeRequest.class)
+            .switchIfEmpty(Mono.error(new IllegalArgumentException("请求体不能为空")))
             .flatMap(body -> baiduOAuthService.exchangeAuthorizationCode(
                 body != null ? body.code() : null))
             .flatMap(status -> ServerResponse.ok().bodyValue(status))

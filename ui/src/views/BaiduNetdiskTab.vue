@@ -127,20 +127,24 @@ function extractAuthCode(raw: string): string {
   return trimmed;
 }
 
+function applyConfigToForm(cfg: MaskedBaiduConfig) {
+  form.enabled = cfg.enabled;
+  form.appKey = cfg.appKey || "";
+  form.secretKey = "";
+  form.appName = cfg.appName || "";
+  form.remoteDir = cfg.remoteDir ?? "halo-backups";
+  form.retentionMode = (cfg.retentionMode || "NONE") as RetentionMode;
+  form.retentionCount = cfg.retentionCount || 5;
+  form.retentionDays = cfg.retentionDays || 30;
+}
+
 async function loadData() {
   loading.value = true;
   try {
     const [cfg, status] = await Promise.all([getBaiduConfig(), getBaiduAuthStatus()]);
     maskedInfo.value = cfg;
     authStatus.value = status;
-    form.enabled = cfg.enabled;
-    form.appKey = cfg.appKey || "";
-    form.secretKey = "";
-    form.appName = cfg.appName || "";
-    form.remoteDir = cfg.remoteDir ?? "halo-backups";
-    form.retentionMode = (cfg.retentionMode || "NONE") as RetentionMode;
-    form.retentionCount = cfg.retentionCount || 5;
-    form.retentionDays = cfg.retentionDays || 30;
+    applyConfigToForm(cfg);
   } catch (err) {
     Toast.error(extractErrorMessage(err, "加载百度网盘配置失败"));
   } finally {
@@ -169,7 +173,7 @@ async function handleSaveConfig() {
       retentionDays: Number(form.retentionDays) || 30,
     });
     maskedInfo.value = updated;
-    form.secretKey = "";
+    applyConfigToForm(updated);
     authStatus.value = await getBaiduAuthStatus();
     if (wasAuthorized && !authStatus.value?.authorized) {
       testResult.value = null;

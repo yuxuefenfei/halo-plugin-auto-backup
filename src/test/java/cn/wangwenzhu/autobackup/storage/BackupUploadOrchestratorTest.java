@@ -568,6 +568,46 @@ class BackupUploadOrchestratorTest {
             anyString(), anyString(), anyString(), anyLong(), any(), any(), any());
     }
 
+    @Test
+    void executeWithRetry_doesNotEagerlyRefreshOrRetryWhenRetryLogUpdateFails() throws Exception {
+        Path file = backupRoot.resolve("halo-backup-lazy-retry.zip");
+        Files.writeString(file, "backup-data");
+
+        AtomicInteger updateCalls = new AtomicInteger(0);
+        org.mockito.Mockito.doAnswer(inv -> {
+            int call = updateCalls.incrementAndGet();
+            String name = inv.getArgument(0);
+            @SuppressWarnings("unchecked")
+            Consumer<BackupUploadLog.Spec> mutator = inv.getArgument(1);
+            BackupUploadLog record = logStore.get(name);
+            if (call == 2) {
+                return Mono.error(new IllegalStateException("db write failed"));
+            }
+            mutator.accept(record.getSpec());
+            return Mono.just(record);
+        }).when(uploadLogService).updateLog(anyString(), any());
+
+        BackupStorageProvider provider = mock(BackupStorageProvider.class);
+        when(provider.channelType()).thenReturn(StorageChannelType.BAIDU_NETDISK);
+        when(provider.isEnabled()).thenReturn(Mono.just(true));
+        when(provider.maxFileSizeBytes()).thenReturn(4L * 1024 * 1024 * 1024);
+        when(provider.upload(any(UploadRequest.class)))
+            .thenReturn(Mono.error(StorageException.tokenExpired("BAIDU_111", "expired")));
+        when(provider.refreshCredentials()).thenReturn(Mono.empty());
+
+        BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
+            List.of(provider), uploadLogService, backupRootGetter, maxLogCountSupplier,
+            1, Duration.ofMillis(5), 1, new UploadProgressHub(), new RemoteBackupRetentionCleaner());
+
+        List<BackupUploadLog> results = orchestrator.uploadBackup(
+            completedBackup("backup-lazy-retry", file.getFileName().toString())).block();
+
+        assertThat(results).hasSize(1);
+        assertThat(results.get(0).getSpec().getStatus()).isEqualTo(UploadStatus.FAILED);
+        verify(provider, never()).refreshCredentials();
+        verify(provider, times(1)).upload(any(UploadRequest.class));
+    }
+
     private static Backup completedBackup(String name, String filename) {
         Backup backup = new Backup();
         Metadata meta = new Metadata();

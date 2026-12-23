@@ -9,7 +9,6 @@ import cn.wangwenzhu.autobackup.storage.UploadProgress;
 import java.util.function.Consumer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -240,7 +239,18 @@ public class BaiduNetdiskClient {
                 .contentType(MediaType.APPLICATION_FORM_URLENCODED)
                 .body(BodyInserters.fromFormData(form)),
             "filemanager:delete"
-        ).then();
+        )
+            .doOnNext(node -> {
+                JsonNode info = node.path("info");
+                if (info.isArray()) {
+                    for (JsonNode item : info) {
+                        if (item.path("errno").asInt(0) != 0) {
+                            checkBaiduErrno(item, "filemanager:delete");
+                        }
+                    }
+                }
+            })
+            .then();
     }
 
     private record UploadPlan(long fileSize, List<String> blockMd5s) {
@@ -507,12 +517,12 @@ public class BaiduNetdiskClient {
 
         byte[] headerBytes = header.getBytes(StandardCharsets.UTF_8);
         byte[] footerBytes = footer.getBytes(StandardCharsets.UTF_8);
-        ByteArrayOutputStream out = new ByteArrayOutputStream(
-            headerBytes.length + fileBytes.length + footerBytes.length);
-        out.writeBytes(headerBytes);
-        out.writeBytes(fileBytes);
-        out.writeBytes(footerBytes);
-        return out.toByteArray();
+        byte[] payload = new byte[headerBytes.length + fileBytes.length + footerBytes.length];
+        System.arraycopy(headerBytes, 0, payload, 0, headerBytes.length);
+        System.arraycopy(fileBytes, 0, payload, headerBytes.length, fileBytes.length);
+        System.arraycopy(footerBytes, 0, payload, headerBytes.length + fileBytes.length,
+            footerBytes.length);
+        return payload;
     }
 
     private byte[] readSliceBytes(Path localFile, int partSeq, long fileSize) throws IOException {

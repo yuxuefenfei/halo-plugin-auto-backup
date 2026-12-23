@@ -348,6 +348,21 @@ class BaiduNetdiskClientTest {
             .verify();
     }
 
+    @Test
+    void deleteFile_throwsWhenInfoArrayContainsNonZeroErrno() {
+        mockServer.enqueue(jsonResponse(
+            "{\"errno\":0,\"info\":[{\"errno\":31034,\"path\":\"/apps/demo/old.zip\"}]}"));
+
+        StepVerifier.create(client.deleteFile("tok-123", "/apps/demo/old.zip"))
+            .expectErrorSatisfies(err -> {
+                assertThat(err).isInstanceOf(StorageException.class);
+                StorageException se = (StorageException) err;
+                assertThat(se.getErrorCode()).isEqualTo("BAIDU_31034");
+                assertThat(se.isRetryable()).isTrue();
+            })
+            .verify();
+    }
+
     private static MockResponse jsonResponse(String json) {
         return new MockResponse()
             .addHeader("Content-Type", "application/json")

@@ -675,9 +675,9 @@ public class BackupUploadOrchestrator {
                         provider.channelType(), tokenRefreshAttempt + 1, maxTokenRefreshRetries);
                     return uploadLogService.updateLog(logName,
                             spec -> spec.setRetryCount(currentRetry))
-                        .then(provider.refreshCredentials())
-                        .then(executeWithRetry(provider, localFile, remoteFilename, logName,
-                            retryCounter, transientAttempt, tokenRefreshAttempt + 1));
+                        .then(Mono.defer(provider::refreshCredentials))
+                        .then(Mono.defer(() -> executeWithRetry(provider, localFile, remoteFilename, logName,
+                            retryCounter, transientAttempt, tokenRefreshAttempt + 1)));
                 }
 
                 if (isTransientRetryable(err) && transientAttempt < maxRetries) {
@@ -689,8 +689,8 @@ public class BackupUploadOrchestrator {
                     return uploadLogService.updateLog(logName,
                             spec -> spec.setRetryCount(currentRetry))
                         .then(Mono.delay(delay))
-                        .then(executeWithRetry(provider, localFile, remoteFilename, logName,
-                            retryCounter, transientAttempt + 1, tokenRefreshAttempt));
+                        .then(Mono.defer(() -> executeWithRetry(provider, localFile, remoteFilename, logName,
+                            retryCounter, transientAttempt + 1, tokenRefreshAttempt)));
                 }
 
                 return Mono.error(err);

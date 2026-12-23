@@ -27,16 +27,19 @@ public class AutoBackupPlugin extends BasePlugin {
     private final UploadLogRecoveryService uploadLogRecoveryService;
     private final BackupUploadOrchestrator uploadOrchestrator;
     private final UploadProgressHub uploadProgressHub;
+    private final AutoBackupTask autoBackupTask;
 
     public AutoBackupPlugin(PluginContext pluginContext, SchemeManager schemeManager,
         UploadLogRecoveryService uploadLogRecoveryService,
         BackupUploadOrchestrator uploadOrchestrator,
-        UploadProgressHub uploadProgressHub) {
+        UploadProgressHub uploadProgressHub,
+        AutoBackupTask autoBackupTask) {
         super(pluginContext);
         this.schemeManager = schemeManager;
         this.uploadLogRecoveryService = uploadLogRecoveryService;
         this.uploadOrchestrator = uploadOrchestrator;
         this.uploadProgressHub = uploadProgressHub;
+        this.autoBackupTask = autoBackupTask;
     }
 
     @Override
@@ -61,6 +64,7 @@ public class AutoBackupPlugin extends BasePlugin {
 
     @Override
     public void stop() {
+        autoBackupTask.destroy();
         uploadOrchestrator.shutdown();
         uploadProgressHub.shutdown();
         schemeManager.fetch(Scheme.buildFromType(BackupUploadLog.class).groupVersionKind())

@@ -1,7 +1,9 @@
 package cn.wangwenzhu.autobackup;
 
 import cn.wangwenzhu.autobackup.log.BackupUploadLog;
+import cn.wangwenzhu.autobackup.storage.BackupUploadOrchestrator;
 import cn.wangwenzhu.autobackup.storage.UploadLogRecoveryService;
+import cn.wangwenzhu.autobackup.storage.UploadProgressHub;
 import java.time.Instant;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.EnableScheduling;
@@ -23,12 +25,18 @@ public class AutoBackupPlugin extends BasePlugin {
 
     private final SchemeManager schemeManager;
     private final UploadLogRecoveryService uploadLogRecoveryService;
+    private final BackupUploadOrchestrator uploadOrchestrator;
+    private final UploadProgressHub uploadProgressHub;
 
     public AutoBackupPlugin(PluginContext pluginContext, SchemeManager schemeManager,
-        UploadLogRecoveryService uploadLogRecoveryService) {
+        UploadLogRecoveryService uploadLogRecoveryService,
+        BackupUploadOrchestrator uploadOrchestrator,
+        UploadProgressHub uploadProgressHub) {
         super(pluginContext);
         this.schemeManager = schemeManager;
         this.uploadLogRecoveryService = uploadLogRecoveryService;
+        this.uploadOrchestrator = uploadOrchestrator;
+        this.uploadProgressHub = uploadProgressHub;
     }
 
     @Override
@@ -53,6 +61,8 @@ public class AutoBackupPlugin extends BasePlugin {
 
     @Override
     public void stop() {
+        uploadOrchestrator.shutdown();
+        uploadProgressHub.shutdown();
         schemeManager.fetch(Scheme.buildFromType(BackupUploadLog.class).groupVersionKind())
             .ifPresent(schemeManager::unregister);
         log.info("AutoBackupPlugin stopped and BackupUploadLog scheme unregistered.");

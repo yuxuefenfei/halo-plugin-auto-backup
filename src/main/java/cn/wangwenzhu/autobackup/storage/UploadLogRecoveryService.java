@@ -65,7 +65,8 @@ public class UploadLogRecoveryService {
     }
 
     public void recoverInterruptedLogsAsync() {
-        recoverInterruptedLogs()
+        Instant startupCutoff = clock.instant();
+        recoverInterruptedLogs(startupCutoff)
             .subscribeOn(Schedulers.boundedElastic())
             .subscribe(
                 count -> {
@@ -79,14 +80,24 @@ public class UploadLogRecoveryService {
     }
 
     public Mono<Integer> recoverInterruptedLogs() {
+        return recoverInterruptedLogs(clock.instant());
+    }
+
+    public Mono<Integer> recoverInterruptedLogs(Instant startupCutoff) {
         return uploadLogService.findActiveLogs()
             .defaultIfEmpty(List.of())
             .flatMap(activeLogs -> {
                 if (activeLogs.isEmpty()) {
                     return Mono.just(0);
                 }
+                List<BackupUploadLog> preStartupLogs = activeLogs.stream()
+                    .filter(record -> isBeforeStartupCutoff(record, startupCutoff))
+                    .toList();
+                if (preStartupLogs.isEmpty()) {
+                    return Mono.just(0);
+                }
                 Set<String> handledBackups = ConcurrentHashMap.newKeySet();
-                return Flux.fromIterable(activeLogs)
+                return Flux.fromIterable(preStartupLogs)
                     .concatMap(record -> recoverSingleLog(record, handledBackups)
                         .thenReturn(1)
                         .onErrorResume(err -> {
@@ -98,6 +109,14 @@ public class UploadLogRecoveryService {
                         }))
                     .reduce(0, Integer::sum);
             });
+    }
+
+    private static boolean isBeforeStartupCutoff(BackupUploadLog record, Instant startupCutoff) {
+        if (startupCutoff == null || record == null || record.getSpec() == null) {
+            return true;
+        }
+        Instant startedAt = record.getSpec().getStartedAt();
+        return startedAt == null || startedAt.isBefore(startupCutoff);
     }
 
     private Mono<Void> recoverSingleLog(BackupUploadLog record, Set<String> handledBackups) {

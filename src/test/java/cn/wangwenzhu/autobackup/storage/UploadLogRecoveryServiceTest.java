@@ -147,6 +147,38 @@ class UploadLogRecoveryServiceTest {
         verify(reactiveClient, never()).delete(any(Backup.class));
     }
 
+    @Test
+    void logsCreatedAtOrAfterStartupCutoff_areSkipped() {
+        BackupUploadLog preStartup = activeLog("log-before", "backup-before",
+            "", 0L, UploadStatus.PENDING);
+        preStartup.getSpec().setStartedAt(FIXED_NOW.minusSeconds(1));
+
+        BackupUploadLog atStartup = activeLog("log-at-startup", "backup-at",
+            "", 0L, UploadStatus.PENDING);
+        atStartup.getSpec().setStartedAt(FIXED_NOW);
+
+        BackupUploadLog postStartup = activeLog("log-after", "backup-after",
+            "", 0L, UploadStatus.UPLOADING);
+        postStartup.getSpec().setStartedAt(FIXED_NOW.plusSeconds(1));
+
+        Backup oldBackup = backup("backup-before", Backup.Phase.RUNNING, null, false);
+
+        when(uploadLogService.findActiveLogs())
+            .thenReturn(Mono.just(List.of(preStartup, atStartup, postStartup)));
+        when(reactiveClient.fetch(eq(Backup.class), eq("backup-before")))
+            .thenReturn(Mono.just(oldBackup));
+
+        Integer count = recoveryService.recoverInterruptedLogs(FIXED_NOW).block();
+
+        assertThat(count).isEqualTo(1);
+        assertThat(preStartup.getSpec().getStatus()).isEqualTo(UploadStatus.FAILED);
+        assertThat(atStartup.getSpec().getStatus()).isEqualTo(UploadStatus.PENDING);
+        assertThat(postStartup.getSpec().getStatus()).isEqualTo(UploadStatus.UPLOADING);
+        verify(reactiveClient).delete(oldBackup);
+        verify(reactiveClient, never()).fetch(eq(Backup.class), eq("backup-at"));
+        verify(reactiveClient, never()).fetch(eq(Backup.class), eq("backup-after"));
+    }
+
     private BackupUploadLog activeLog(String name, String backupName, String filename,
         long size, UploadStatus status) {
         BackupUploadLog record = new BackupUploadLog();

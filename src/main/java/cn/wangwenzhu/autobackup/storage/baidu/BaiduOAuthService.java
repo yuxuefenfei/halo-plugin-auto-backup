@@ -75,18 +75,17 @@ public class BaiduOAuthService {
     ) {
     }
 
-    public Mono<String> buildAuthorizeUrl(String appKeyOverride) {
+    public Mono<String> buildAuthorizeUrl() {
         return resolveConfig()
             .map(config -> {
-                String appKey = (appKeyOverride != null && !appKeyOverride.isBlank())
-                    ? appKeyOverride.trim() : config.getAppKey();
+                String appKey = config.getAppKey();
                 if (appKey == null || appKey.isBlank()) {
                     throw StorageException.nonRetryable("MISSING_APP_KEY",
                         "请先填写百度网盘开放平台 AppKey");
                 }
                 return openApiBaseUrl + "/oauth/2.0/authorize"
                     + "?response_type=code"
-                    + "&client_id=" + URLEncoder.encode(appKey, StandardCharsets.UTF_8)
+                    + "&client_id=" + URLEncoder.encode(appKey.trim(), StandardCharsets.UTF_8)
                     + "&redirect_uri=oob"
                     + "&scope=basic,netdisk";
             });

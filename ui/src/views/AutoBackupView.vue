@@ -30,6 +30,7 @@ import {
   retryUploadLog,
   triggerBackupAndUpload,
 } from "@/api/autobackup";
+import { formatBytes, formatDateTime, formatDuration } from "@/utils/format";
 
 const POLL_INTERVAL_MS = 3000;
 const TRIGGER_POLL_WINDOW_MS = 30000;
@@ -416,20 +417,6 @@ function displayFilename(item: UploadLogItem): string {
   return item.backupFilename || item.backupName || "-";
 }
 
-function formatBytes(bytes?: number | null): string {
-  if (!bytes || bytes <= 0) {
-    return "0 B";
-  }
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let value = bytes;
-  let idx = 0;
-  while (value >= 1024 && idx < units.length - 1) {
-    value /= 1024;
-    idx += 1;
-  }
-  return `${value.toFixed(idx === 0 ? 0 : 2)} ${units[idx]}`;
-}
-
 function formatFileSize(item: UploadLogItem): string {
   if (item.status === "PENDING" && (!item.fileSize || item.fileSize <= 0)) {
     return "-";
@@ -438,27 +425,6 @@ function formatFileSize(item: UploadLogItem): string {
     return "-";
   }
   return formatBytes(item.fileSize);
-}
-
-function formatDuration(ms?: number | null): string {
-  if (ms === null || ms === undefined) {
-    return "-";
-  }
-  if (ms < 1000) {
-    return `${ms} ms`;
-  }
-  return `${(ms / 1000).toFixed(2)} s`;
-}
-
-function formatTime(iso?: string | null): string {
-  if (!iso) {
-    return "-";
-  }
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) {
-    return iso;
-  }
-  return date.toLocaleString();
 }
 
 function statusLabel(status: UploadStatus, backupFilename?: string | null): string {
@@ -652,7 +618,7 @@ onUnmounted(() => {
               <td>{{ item.retryCount ?? 0 }}</td>
               <td>{{ formatDuration(item.durationMs) }}</td>
               <td>{{ item.cleanedRemoteCount ?? 0 }}</td>
-              <td class="time-cell">{{ formatTime(item.startedAt) }}</td>
+              <td class="time-cell">{{ formatDateTime(item.startedAt) }}</td>
               <td class="col-actions">
                 <div class="action-cell">
                   <span
@@ -761,7 +727,7 @@ onUnmounted(() => {
         <div class="detail-row">
           <span class="detail-label">开始 / 结束时间</span>
           <span>
-            {{ formatTime(activeLog.startedAt) }} ~ {{ formatTime(activeLog.finishedAt) }}
+            {{ formatDateTime(activeLog.startedAt) }} ~ {{ formatDateTime(activeLog.finishedAt) }}
             （{{ formatDuration(activeLog.durationMs) }}）
           </span>
         </div>

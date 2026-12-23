@@ -126,10 +126,8 @@ export async function updateBaiduConfig(
   return data;
 }
 
-export async function getBaiduAuthUrl(appKey?: string): Promise<string> {
-  const { data } = await axios.get<{ authorizeUrl: string }>(`${API_BASE}/baidu-netdisk/auth-url`, {
-    params: appKey ? { appKey } : undefined,
-  });
+export async function getBaiduAuthUrl(): Promise<string> {
+  const { data } = await axios.get<{ authorizeUrl: string }>(`${API_BASE}/baidu-netdisk/auth-url`);
   return data.authorizeUrl;
 }
 

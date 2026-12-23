@@ -27,6 +27,7 @@ import {
   testBaiduConnection,
   updateBaiduConfig,
 } from "@/api/autobackup";
+import { extractAuthCode, formatDateTime } from "@/utils/format";
 
 const loading = ref(true);
 const loadError = ref<string | null>(null);
@@ -99,36 +100,6 @@ const canTestConnection = computed(
 );
 
 const showAuthPanel = computed(() => !authStatus.value?.authorized || showReauthPanel.value);
-
-function formatDateTime(iso?: string | null): string {
-  if (!iso) {
-    return "-";
-  }
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) {
-    return iso;
-  }
-  return date.toLocaleString();
-}
-
-/**
- * 兼容直接粘贴授权码、code=xxx 片段或整段回调链接，自动提取出纯净的 code 值。
- */
-function extractAuthCode(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return "";
-  }
-  const match = trimmed.match(/(?:[?&#]|^)code=([^&#\s]+)/i);
-  if (match?.[1]) {
-    try {
-      return decodeURIComponent(match[1]).trim();
-    } catch {
-      return match[1].trim();
-    }
-  }
-  return trimmed;
-}
 
 function applyConfigToForm(cfg: MaskedBaiduConfig) {
   form.enabled = cfg.enabled;
@@ -665,6 +636,8 @@ onMounted(() => {
 </template>
 
 <style lang="scss" scoped>
+@use "../styles/settings-form";
+
 .baidu-tab {
   padding: 20px 24px;
 }
@@ -692,21 +665,6 @@ onMounted(() => {
   padding-bottom: 14px;
   margin-bottom: 18px;
   border-bottom: 1px solid #f3f4f6;
-}
-
-.section-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  color: #111827;
-  line-height: 1.4;
-}
-
-.section-desc {
-  margin: 4px 0 0;
-  font-size: 13px;
-  color: #6b7280;
-  line-height: 1.55;
 }
 
 .external-link {
@@ -743,18 +701,6 @@ onMounted(() => {
   gap: 2px;
 }
 
-.form-item {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.field-label {
-  font-size: 13px;
-  font-weight: 500;
-  color: #374151;
-}
-
 .required-mark {
   color: #dc2626;
   margin-left: 2px;
@@ -765,74 +711,6 @@ onMounted(() => {
   font-size: 12px;
   font-weight: 400;
   color: #059669;
-}
-
-.field-input,
-.field-select-trigger {
-  width: 100%;
-  height: 36px;
-  padding: 0 12px;
-  border: 1px solid #d1d5db;
-  border-radius: 6px;
-  font-size: 13px;
-  color: #111827;
-  background: #ffffff;
-  box-sizing: border-box;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
-}
-
-.field-input {
-  &:hover:not(:disabled) {
-    border-color: #9ca3af;
-  }
-
-  &:focus {
-    outline: none;
-    border-color: #111827;
-    box-shadow: 0 0 0 2px rgba(17, 24, 39, 0.08);
-  }
-
-  &:disabled {
-    background: #f3f4f6;
-    color: #9ca3af;
-    cursor: not-allowed;
-  }
-}
-
-.select-dropdown {
-  width: 100%;
-}
-
-.field-select-trigger {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  cursor: pointer;
-
-  &:hover {
-    border-color: #9ca3af;
-    background: #f9fafb;
-  }
-
-  &:focus-visible {
-    outline: none;
-    border-color: #111827;
-    box-shadow: 0 0 0 2px rgba(17, 24, 39, 0.08);
-  }
-}
-
-.caret-icon {
-  width: 16px;
-  height: 16px;
-  color: #6b7280;
-  flex-shrink: 0;
-}
-
-.field-hint {
-  font-size: 12px;
-  color: #6b7280;
-  line-height: 1.5;
 }
 
 .path-preview {

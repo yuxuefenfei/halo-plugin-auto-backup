@@ -84,8 +84,7 @@ public class BaiduNetdiskEndpoint implements CustomEndpoint {
     }
 
     private Mono<ServerResponse> getBaiduAuthUrl(ServerRequest request) {
-        String appKeyOverride = request.queryParam("appKey").orElse(null);
-        return baiduOAuthService.buildAuthorizeUrl(appKeyOverride)
+        return baiduOAuthService.buildAuthorizeUrl()
             .flatMap(url -> ServerResponse.ok().bodyValue(Map.of("authorizeUrl", url)))
             .onErrorResume(EndpointSupport::handleError);
     }

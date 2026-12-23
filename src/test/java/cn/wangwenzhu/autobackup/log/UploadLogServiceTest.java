@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.data.domain.Sort;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -106,6 +107,25 @@ class UploadLogServiceTest {
         verify(client, times(1)).delete(oldFailed);
         verify(client, times(0)).delete(oldPending);
         verify(client, times(0)).delete(oldUploading);
+    }
+
+    @Test
+    void updateLog_retriesOnOptimisticLockingFailure() {
+        BackupUploadLog firstRead = logWithName("log-race", Instant.now());
+        BackupUploadLog secondRead = logWithName("log-race", Instant.now());
+        when(client.fetch(BackupUploadLog.class, "log-race"))
+            .thenReturn(Mono.just(firstRead), Mono.just(secondRead));
+        when(client.update(any(BackupUploadLog.class)))
+            .thenReturn(Mono.error(new OptimisticLockingFailureException("version conflict")))
+            .thenAnswer(inv -> Mono.just(inv.getArgument(0)));
+
+        StepVerifier.create(service.updateLog("log-race", spec -> spec.setStatus(UploadStatus.SUCCESS)))
+            .assertNext(updated -> assertThat(updated.getSpec().getStatus())
+                .isEqualTo(UploadStatus.SUCCESS))
+            .verifyComplete();
+
+        verify(client, times(2)).fetch(BackupUploadLog.class, "log-race");
+        verify(client, times(2)).update(any(BackupUploadLog.class));
     }
 
     private static BackupUploadLog logWithName(String name, Instant startedAt) {

@@ -2,6 +2,7 @@ package cn.wangwenzhu.autobackup.log;
 
 import cn.wangwenzhu.autobackup.storage.SecretMasker;
 import cn.wangwenzhu.autobackup.storage.StorageChannelType;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -10,9 +11,11 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
+import reactor.util.retry.Retry;
 import run.halo.app.extension.ListOptions;
 import run.halo.app.extension.ListResult;
 import run.halo.app.extension.Metadata;
@@ -57,18 +60,21 @@ public class UploadLogService {
     }
 
     public Mono<BackupUploadLog> updateLog(String name, Consumer<BackupUploadLog.Spec> mutator) {
-        return client.fetch(BackupUploadLog.class, name)
-            .flatMap(existing -> {
-                if (existing.getSpec() == null) {
-                    existing.setSpec(new BackupUploadLog.Spec());
-                }
-                mutator.accept(existing.getSpec());
-                if (existing.getSpec().getErrorMessage() != null) {
-                    existing.getSpec().setErrorMessage(
-                        SecretMasker.sanitize(existing.getSpec().getErrorMessage()));
-                }
-                return client.update(existing);
-            });
+        return Mono.defer(() -> client.fetch(BackupUploadLog.class, name)
+                .flatMap(existing -> {
+                    if (existing.getSpec() == null) {
+                        existing.setSpec(new BackupUploadLog.Spec());
+                    }
+                    mutator.accept(existing.getSpec());
+                    if (existing.getSpec().getErrorMessage() != null) {
+                        existing.getSpec().setErrorMessage(
+                            SecretMasker.sanitize(existing.getSpec().getErrorMessage()));
+                    }
+                    return client.update(existing);
+                }))
+            .retryWhen(Retry.backoff(2, Duration.ofMillis(50))
+                .filter(OptimisticLockingFailureException.class::isInstance)
+                .onRetryExhaustedThrow((spec, signal) -> signal.failure()));
     }
 
     public Mono<BackupUploadLog> findByName(String name) {

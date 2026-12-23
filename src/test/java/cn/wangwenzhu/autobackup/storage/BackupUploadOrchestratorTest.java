@@ -445,6 +445,36 @@ class BackupUploadOrchestratorTest {
             .isNull();
     }
 
+    @Test
+    void shutdown_cancelsInFlightAsyncUpload() throws Exception {
+        Path file = backupRoot.resolve("20261223-backup-shutdown.zip");
+        Files.writeString(file, "zip-bytes");
+
+        java.util.concurrent.CountDownLatch uploadStarted = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch uploadCancelled = new java.util.concurrent.CountDownLatch(1);
+
+        BackupStorageProvider provider = mock(BackupStorageProvider.class);
+        when(provider.channelType()).thenReturn(StorageChannelType.BAIDU_NETDISK);
+        when(provider.isEnabled()).thenReturn(Mono.just(true));
+        when(provider.maxFileSizeBytes()).thenReturn(1024L * 1024L);
+        when(provider.getRetentionPolicy()).thenReturn(Mono.just(RetentionPolicy.none()));
+        when(provider.upload(any(UploadRequest.class))).thenReturn(
+            Mono.<StorageUploadResult>never()
+                .doOnSubscribe(sub -> uploadStarted.countDown())
+                .doOnCancel(uploadCancelled::countDown));
+
+        BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
+            List.of(provider), uploadLogService, backupRootGetter, maxLogCountSupplier,
+            0, Duration.ofMillis(5), 0, new UploadProgressHub(), new RemoteBackupRetentionCleaner());
+
+        orchestrator.dispatchBackupUploadAsync(
+            completedBackup("backup-shutdown", file.getFileName().toString()));
+
+        assertThat(uploadStarted.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        orchestrator.shutdown();
+        assertThat(uploadCancelled.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+    }
+
     private static Backup completedBackup(String name, String filename) {
         Backup backup = new Backup();
         Metadata meta = new Metadata();

@@ -1,10 +1,12 @@
 package cn.wangwenzhu.autobackup.storage;
 
+import cn.wangwenzhu.autobackup.AutoBackupTask;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Consumer;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -36,17 +38,26 @@ public class BackupUploadReconciler implements Reconciler<Reconciler.Request> {
     private final ExtensionClient client;
     private final BackupUploadOrchestrator orchestrator;
     private final Clock clock;
+    private final Consumer<String> localBackupCleaner;
 
     @Autowired
-    public BackupUploadReconciler(ExtensionClient client, BackupUploadOrchestrator orchestrator) {
-        this(client, orchestrator, Clock.systemUTC());
+    public BackupUploadReconciler(ExtensionClient client, BackupUploadOrchestrator orchestrator,
+        AutoBackupTask autoBackupTask) {
+        this(client, orchestrator, Clock.systemUTC(),
+            autoBackupTask::cleanupOldLocalBackupsSafely);
     }
 
     BackupUploadReconciler(ExtensionClient client, BackupUploadOrchestrator orchestrator,
         Clock clock) {
+        this(client, orchestrator, clock, ignored -> { });
+    }
+
+    BackupUploadReconciler(ExtensionClient client, BackupUploadOrchestrator orchestrator,
+        Clock clock, Consumer<String> localBackupCleaner) {
         this.client = client;
         this.orchestrator = orchestrator;
         this.clock = clock;
+        this.localBackupCleaner = localBackupCleaner != null ? localBackupCleaner : ignored -> { };
     }
 
     @Override
@@ -101,14 +112,8 @@ public class BackupUploadReconciler implements Reconciler<Reconciler.Request> {
         log.info("Detected completed plugin-managed backup {} (file={}), dispatching cloud upload",
             backupName, filename);
 
-        orchestrator.uploadBackup(backup)
-            .subscribeOn(Schedulers.boundedElastic())
-            .subscribe(
-                results -> log.info("Finished cloud upload dispatch for backup {}: {} channel(s)",
-                    backupName, results.size()),
-                err -> log.error("Cloud upload dispatch error for backup {}: {}",
-                    backupName, SecretMasker.sanitize(err.getMessage()))
-            );
+        orchestrator.dispatchBackupUploadAsync(backup);
+        localBackupCleaner.accept(backupName);
         return Result.doNotRetry();
     }
 

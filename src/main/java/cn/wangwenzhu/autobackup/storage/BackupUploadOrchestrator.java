@@ -5,6 +5,7 @@ import cn.wangwenzhu.autobackup.BaseConfigService;
 import cn.wangwenzhu.autobackup.log.BackupUploadLog;
 import cn.wangwenzhu.autobackup.log.UploadLogService;
 import cn.wangwenzhu.autobackup.log.UploadStatus;
+import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -22,6 +23,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
@@ -29,6 +31,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClientRequestException;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
+import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
@@ -58,6 +61,8 @@ public class BackupUploadOrchestrator {
     private final UploadProgressHub progressHub;
     private final RemoteBackupRetentionCleaner retentionCleaner;
     private final Set<String> inFlightKeys = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<String, Disposable> activeDisposables = new ConcurrentHashMap<>();
+    private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
 
     @Autowired
     public BackupUploadOrchestrator(
@@ -162,6 +167,71 @@ public class BackupUploadOrchestrator {
             .flatMapMany(Flux::fromIterable)
             .flatMap(pendingLog -> failPendingLog(pendingLog, errorCode, errorMessage))
             .collectList();
+    }
+
+    /**
+     * 在后台异步派发已完成备份的云端上传，并纳入编排器在途生命周期追踪（插件停用/升级时自动中断）。
+     */
+    public void dispatchBackupUploadAsync(Backup backup) {
+        String backupName = backup != null && backup.getMetadata() != null
+            && backup.getMetadata().getName() != null
+            ? backup.getMetadata().getName() : "unknown";
+        String taskId = "backup:" + backupName + ":" + UUID.randomUUID().toString().substring(0, 8);
+        trackAsyncUpload(taskId, uploadBackup(backup)
+            .doOnSuccess(results -> {
+                if (results != null) {
+                    log.info("Finished cloud upload dispatch for backup {}: {} channel(s)",
+                        backupName, results.size());
+                }
+            }));
+    }
+
+    /**
+     * 插件停用或热重载时立即取消所有在途异步上传任务，防止旧插件线程继续传输或与重启自愈产生写库竞态。
+     */
+    @PreDestroy
+    public void shutdown() {
+        shuttingDown.set(true);
+        int cancelled = 0;
+        for (Map.Entry<String, Disposable> entry : activeDisposables.entrySet()) {
+            if (activeDisposables.remove(entry.getKey(), entry.getValue())) {
+                entry.getValue().dispose();
+                cancelled++;
+            }
+        }
+        if (cancelled > 0) {
+            log.info("Cancelled {} in-flight backup upload task(s) during shutdown", cancelled);
+        }
+    }
+
+    private void trackAsyncUpload(String taskId, Mono<?> taskMono) {
+        if (shuttingDown.get()) {
+            log.info("Skip dispatching async upload {}: orchestrator is shutting down", taskId);
+            return;
+        }
+        AtomicReference<Disposable> ref = new AtomicReference<>();
+        Disposable disposable = taskMono
+            .doFinally(sig -> {
+                Disposable current = ref.get();
+                if (current != null) {
+                    activeDisposables.remove(taskId, current);
+                } else {
+                    activeDisposables.remove(taskId);
+                }
+            })
+            .subscribeOn(Schedulers.boundedElastic())
+            .subscribe(
+                ignored -> { },
+                err -> log.error("Unhandled error during async upload {}: {}",
+                    taskId, SecretMasker.sanitize(err.getMessage()))
+            );
+        ref.set(disposable);
+        if (!disposable.isDisposed()) {
+            activeDisposables.put(taskId, disposable);
+            if (shuttingDown.get() && activeDisposables.remove(taskId, disposable)) {
+                disposable.dispose();
+            }
+        }
     }
 
     /**
@@ -337,16 +407,11 @@ public class BackupUploadOrchestrator {
                             newLogName, ctx.retryBatchId(), ctx.backupName(),
                             ctx.provider().channelType());
                         asyncDispatched.set(true);
-                        runUploadForLog(newLogName, ctx.retryBatchId(), ctx.backupFilename(),
-                            ctx.localFile(), ctx.provider(), startedAt)
-                            .flatMap(result -> trimLogsFromSettings().thenReturn(result))
-                            .doFinally(sig -> inFlightKeys.remove(ctx.inFlightKey()))
-                            .subscribeOn(Schedulers.boundedElastic())
-                            .subscribe(
-                                ignored -> { },
-                                err -> log.error("Unhandled error during async retry upload log={}: {}",
-                                    newLogName, SecretMasker.sanitize(err.getMessage()))
-                            );
+                        trackAsyncUpload("retry:" + newLogName,
+                            runUploadForLog(newLogName, ctx.retryBatchId(), ctx.backupFilename(),
+                                ctx.localFile(), ctx.provider(), startedAt)
+                                .flatMap(result -> trimLogsFromSettings().thenReturn(result))
+                                .doFinally(sig -> inFlightKeys.remove(ctx.inFlightKey())));
                     })
                     .doFinally(sig -> {
                         if (!asyncDispatched.get()) {

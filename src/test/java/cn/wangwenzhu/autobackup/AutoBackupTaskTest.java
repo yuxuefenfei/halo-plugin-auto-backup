@@ -149,12 +149,11 @@ class AutoBackupTaskTest {
 
         assertThat(created.getSpec().getExpiresAt())
             .isEqualTo(FIXED_NOW.plus(Duration.ofDays(18)));
+        verify(client, never()).delete(any());
     }
 
     @Test
-    void triggerBackupNow_swallowsLocalCleanupDeleteErrors() {
-        when(baseConfigService.getConfig())
-            .thenReturn(Mono.just(new AutoBackupConfig("DAY", 3, 1)));
+    void cleanupOldLocalBackupsSafely_swallowsDeleteErrors() {
         Backup newer = managedBackup("backup-newer", Backup.Phase.SUCCEEDED,
             FIXED_NOW.minus(Duration.ofHours(2)));
         Backup older = managedBackup("backup-older", Backup.Phase.SUCCEEDED,
@@ -163,11 +162,38 @@ class AutoBackupTaskTest {
             .thenReturn(List.of(newer, older));
         doThrow(new IllegalStateException("already deleted")).when(client).delete(older);
 
-        Backup created = task.triggerBackupNow();
+        task.cleanupOldLocalBackupsSafely("backup-newer", new AutoBackupConfig("DAY", 3, 1));
 
-        assertThat(created).isNotNull();
-        verify(client).create(created);
         verify(client).delete(older);
+    }
+
+    @Test
+    void cleanupOldLocalBackupsSafely_countsOnlySucceededNonDeletingBackups() {
+        Backup pending = managedBackup("backup-pending", Backup.Phase.PENDING,
+            FIXED_NOW.minus(Duration.ofSeconds(10)));
+        Backup failed = managedBackup("backup-failed", Backup.Phase.FAILED,
+            FIXED_NOW.minus(Duration.ofMinutes(5)));
+        Backup deleting = managedBackup("backup-deleting", Backup.Phase.SUCCEEDED,
+            FIXED_NOW.minus(Duration.ofHours(1)));
+        deleting.getMetadata().setDeletionTimestamp(FIXED_NOW);
+        Backup okNewest = managedBackup("backup-ok-2", Backup.Phase.SUCCEEDED,
+            FIXED_NOW.minus(Duration.ofHours(2)));
+        Backup okSecond = managedBackup("backup-ok-1", Backup.Phase.SUCCEEDED,
+            FIXED_NOW.minus(Duration.ofDays(1)));
+        Backup okOldest = managedBackup("backup-ok-0", Backup.Phase.SUCCEEDED,
+            FIXED_NOW.minus(Duration.ofDays(3)));
+
+        when(client.listAll(eq(Backup.class), any(ListOptions.class), any(Sort.class)))
+            .thenReturn(List.of(pending, failed, deleting, okNewest, okSecond, okOldest));
+
+        task.cleanupOldLocalBackupsSafely("backup-ok-2", new AutoBackupConfig("DAY", 3, 2));
+
+        verify(client, never()).delete(pending);
+        verify(client, never()).delete(failed);
+        verify(client, never()).delete(deleting);
+        verify(client, never()).delete(okNewest);
+        verify(client, never()).delete(okSecond);
+        verify(client).delete(okOldest);
     }
 
     private static Backup managedBackup(String name, Backup.Phase phase, Instant createdAt) {

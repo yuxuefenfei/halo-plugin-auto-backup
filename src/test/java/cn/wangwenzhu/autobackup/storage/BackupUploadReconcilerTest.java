@@ -31,15 +31,17 @@ class BackupUploadReconcilerTest {
 
     private ExtensionClient client;
     private BackupUploadOrchestrator orchestrator;
+    private java.util.List<String> cleanedBackups;
     private BackupUploadReconciler reconciler;
 
     @BeforeEach
     void setUp() {
         client = mock(ExtensionClient.class);
         orchestrator = mock(BackupUploadOrchestrator.class);
+        cleanedBackups = new java.util.ArrayList<>();
         when(orchestrator.failPendingLogs(any(), any(), any())).thenReturn(Mono.just(List.of()));
         reconciler = new BackupUploadReconciler(
-            client, orchestrator, Clock.fixed(FIXED_NOW, ZoneOffset.UTC));
+            client, orchestrator, Clock.fixed(FIXED_NOW, ZoneOffset.UTC), cleanedBackups::add);
     }
 
     @Test
@@ -53,8 +55,9 @@ class BackupUploadReconcilerTest {
         assertThat(result.reEnqueue()).isTrue();
         assertThat(result.retryAfter()).isEqualTo(BackupUploadReconciler.POLL_INTERVAL);
         verify(client, never()).update(any());
-        verify(orchestrator, never()).uploadBackup(any());
+        verify(orchestrator, never()).dispatchBackupUploadAsync(any());
         verify(orchestrator, never()).failPendingLogs(any(), any(), any());
+        assertThat(cleanedBackups).isEmpty();
     }
 
     @Test
@@ -69,9 +72,10 @@ class BackupUploadReconcilerTest {
         assertThat(backup.getMetadata().getAnnotations())
             .containsEntry(BackupUploadReconciler.UPLOAD_DISPATCHED_ANNOTATION, "true");
         verify(client).update(backup);
-        verify(orchestrator, never()).uploadBackup(any());
+        verify(orchestrator, never()).dispatchBackupUploadAsync(any());
         verify(orchestrator).failPendingLogs(
             eq("backup-stuck"), eq("BACKUP_PACK_TIMEOUT"), contains("35"));
+        assertThat(cleanedBackups).isEmpty();
     }
 
     @Test
@@ -87,9 +91,10 @@ class BackupUploadReconcilerTest {
         assertThat(backup.getMetadata().getAnnotations())
             .containsEntry(BackupUploadReconciler.UPLOAD_DISPATCHED_ANNOTATION, "true");
         verify(client).update(backup);
-        verify(orchestrator, never()).uploadBackup(any());
+        verify(orchestrator, never()).dispatchBackupUploadAsync(any());
         verify(orchestrator).failPendingLogs(
             eq("backup-failed"), eq("BACKUP_PACK_FAILED"), contains("disk full"));
+        assertThat(cleanedBackups).isEmpty();
     }
 
     @Test
@@ -97,7 +102,6 @@ class BackupUploadReconcilerTest {
         Backup backup = managedBackup("backup-ok", Backup.Phase.SUCCEEDED,
             "20261217120000-backup-ok.zip", FIXED_NOW.minus(Duration.ofSeconds(5)));
         when(client.fetch(Backup.class, "backup-ok")).thenReturn(Optional.of(backup));
-        when(orchestrator.uploadBackup(backup)).thenReturn(Mono.just(List.of()));
 
         Reconciler.Result result = reconciler.reconcile(new Reconciler.Request("backup-ok"));
 
@@ -105,7 +109,8 @@ class BackupUploadReconcilerTest {
         assertThat(backup.getMetadata().getAnnotations())
             .containsEntry(BackupUploadReconciler.UPLOAD_DISPATCHED_ANNOTATION, "true");
         verify(client).update(backup);
-        verify(orchestrator).uploadBackup(backup);
+        verify(orchestrator).dispatchBackupUploadAsync(backup);
+        assertThat(cleanedBackups).containsExactly("backup-ok");
     }
 
     @Test
@@ -128,8 +133,9 @@ class BackupUploadReconcilerTest {
             .isFalse();
         assertThat(reconciler.reconcile(new Reconciler.Request("backup-done")).reEnqueue())
             .isFalse();
-        verify(orchestrator, never()).uploadBackup(any());
+        verify(orchestrator, never()).dispatchBackupUploadAsync(any());
         verify(orchestrator, never()).failPendingLogs(any(), any(), any());
+        assertThat(cleanedBackups).isEmpty();
     }
 
     private static Backup managedBackup(String name, Backup.Phase phase, String filename,

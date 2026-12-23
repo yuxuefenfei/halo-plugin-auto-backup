@@ -65,13 +65,12 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
     }
 
     /**
-     * 立即创建一个带插件托管标记的 Halo 备份任务，并顺带执行安全的本地旧备份清理。
+     * 立即创建一个带插件托管标记的 Halo 备份任务。
      * 创建前先拦截并发打包中的托管备份；随后为已启用存储渠道预创建 PENDING 日志，
      * 再提交 Halo Backup，确保前端立即可见“等待打包”状态且与 Reconciler 零竞态。
+     * 本地旧备份清理延后到 BackupUploadReconciler 确认新备份打包成功（SUCCEEDED）后再执行。
      */
     public Backup triggerBackupNow() {
-        Backup createdBackup;
-        AutoBackupConfig config;
         synchronized (triggerLock) {
             Optional<String> packingBackupName = findInProgressManagedBackupName();
             if (packingBackupName.isPresent()) {
@@ -97,7 +96,7 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
             backup.setMetadata(metadata);
             backup.getSpec().setFormat("zip");
 
-            config = loadBaseConfigBlocking();
+            AutoBackupConfig config = loadBaseConfigBlocking();
             Instant expiresAt = clock.instant().plus(calculateBackupExpiration(config));
             backup.getSpec().setExpiresAt(expiresAt);
 
@@ -108,12 +107,9 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
                     "创建 Halo 备份任务失败: " + SecretMasker.sanitize(err.getMessage()));
                 throw err;
             }
-            createdBackup = backup;
             log.info("Auto backup task finished creating backup {}", backupName);
+            return backup;
         }
-
-        cleanupOldLocalBackupsSafely(createdBackup.getMetadata().getName(), config);
-        return createdBackup;
     }
 
     private void autoBackup() {
@@ -184,10 +180,14 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
     }
 
     /**
-     * 清理超出 maxBackupCount 的本地旧备份，但跳过刚创建的备份、仍在打包中的备份（PENDING/RUNNING）
-     * 以及云端处于 PENDING/UPLOADING 状态的记录，防止打包或分片上传途中文件被提前删除。
+     * 仅统计已打包成功（SUCCEEDED）且未标记删除的本地备份，清理超出 maxBackupCount 的旧备份，
+     * 同时跳过刚完成的备份以及云端仍处于 PENDING/UPLOADING 状态的记录，防止删光可用备份或误删上传中文件。
      */
-    void cleanupOldLocalBackupsSafely(String newlyCreatedBackupName, AutoBackupConfig config) {
+    public void cleanupOldLocalBackupsSafely(String newlyCompletedBackupName) {
+        cleanupOldLocalBackupsSafely(newlyCompletedBackupName, null);
+    }
+
+    void cleanupOldLocalBackupsSafely(String newlyCompletedBackupName, AutoBackupConfig config) {
         try {
             AutoBackupConfig effective = config != null ? config : loadBaseConfigBlocking();
             int maxBackupCount = Math.max(1, effective.getMaxBackupCount());
@@ -200,10 +200,11 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
             );
 
             backups.stream()
-                .skip(maxBackupCount)
                 .filter(b -> b.getMetadata() != null && b.getMetadata().getName() != null)
-                .filter(b -> !b.getMetadata().getName().equals(newlyCreatedBackupName))
-                .filter(b -> !isBackupInProgress(b))
+                .filter(b -> b.getMetadata().getDeletionTimestamp() == null)
+                .filter(AutoBackupTask::isBackupSucceeded)
+                .skip(maxBackupCount)
+                .filter(b -> !b.getMetadata().getName().equals(newlyCompletedBackupName))
                 .filter(b -> {
                     boolean uploading = activeUploadBackupNames.contains(b.getMetadata().getName());
                     if (uploading) {
@@ -223,6 +224,11 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
         } catch (Exception e) {
             log.warn("Failed to clean up old local backups: {}", SecretMasker.sanitize(e.getMessage()));
         }
+    }
+
+    private static boolean isBackupSucceeded(Backup backup) {
+        Backup.Status status = backup.getStatus();
+        return status != null && status.getPhase() == Backup.Phase.SUCCEEDED;
     }
 
     static Duration calculateBackupExpiration(AutoBackupConfig config) {

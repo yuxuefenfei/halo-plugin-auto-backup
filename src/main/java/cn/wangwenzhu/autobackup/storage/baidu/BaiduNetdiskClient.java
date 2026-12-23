@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -381,6 +382,7 @@ public class BaiduNetdiskClient {
         int totalParts = blockMd5s.size();
         List<String> effectiveHosts = uploadHosts == null || uploadHosts.isEmpty()
             ? List.of(pcsBaseUrl) : uploadHosts;
+        AtomicInteger preferredHostIdx = new AtomicInteger(0);
         notifyProgress(progressListener, UploadProgress.uploadingSlice(
             0, totalParts, 0L, fileSize, String.format("已传 0/%d 片", totalParts)));
         return Flux.range(0, totalParts)
@@ -388,8 +390,8 @@ public class BaiduNetdiskClient {
                 .subscribeOn(Schedulers.boundedElastic())
                 .flatMap(sliceBytes -> uploadSingleSliceWithRetry(
                     accessToken, filename, remotePath, uploadId, partSeq, totalParts,
-                    fileSize, sliceBytes, blockMd5s.get(partSeq), effectiveHosts, 0,
-                    progressListener)
+                    fileSize, sliceBytes, blockMd5s.get(partSeq), effectiveHosts,
+                    preferredHostIdx, 0, progressListener)
                     .doOnSuccess(ignored -> {
                         int completed = partSeq + 1;
                         long uploaded = Math.min(fileSize, (long) completed * chunkSizeBytes);
@@ -402,16 +404,20 @@ public class BaiduNetdiskClient {
 
     private Mono<Void> uploadSingleSliceWithRetry(String accessToken, String filename,
         String remotePath, String uploadId, int partSeq, int totalParts, long fileSize,
-        byte[] sliceBytes, String expectedMd5, List<String> uploadHosts, int attempt,
+        byte[] sliceBytes, String expectedMd5, List<String> uploadHosts,
+        AtomicInteger preferredHostIdx, int attempt,
         Consumer<UploadProgress> progressListener) {
-        String targetHost = uploadHosts.get(attempt % uploadHosts.size());
+        int hostIndex = Math.floorMod(preferredHostIdx.get() + attempt, uploadHosts.size());
+        String targetHost = uploadHosts.get(hostIndex);
         return uploadSingleSlice(accessToken, targetHost, filename, remotePath, uploadId,
             partSeq, sliceBytes, expectedMd5)
+            .doOnSuccess(ignored -> preferredHostIdx.set(hostIndex))
             .onErrorResume(err -> {
                 if (attempt < maxSliceRetries && isSliceRetryable(err)) {
                     int nextAttempt = attempt + 1;
                     long delayMs = sliceRetryBackoff.toMillis() * (1L << attempt);
-                    String nextHost = uploadHosts.get(nextAttempt % uploadHosts.size());
+                    String nextHost = uploadHosts.get(
+                        Math.floorMod(preferredHostIdx.get() + nextAttempt, uploadHosts.size()));
                     log.warn("Baidu superfile2 slice retry partSeq={} attempt={}/{} "
                             + "failedHost={} nextHost={} delayMs={} reason={}",
                         partSeq, nextAttempt, maxSliceRetries, targetHost, nextHost,
@@ -426,8 +432,8 @@ public class BaiduNetdiskClient {
                         : Mono.empty();
                     return delayed.then(Mono.defer(() -> uploadSingleSliceWithRetry(
                         accessToken, filename, remotePath, uploadId, partSeq, totalParts,
-                        fileSize, sliceBytes, expectedMd5, uploadHosts, nextAttempt,
-                        progressListener)));
+                        fileSize, sliceBytes, expectedMd5, uploadHosts, preferredHostIdx,
+                        nextAttempt, progressListener)));
                 }
                 return Mono.error(err);
             });

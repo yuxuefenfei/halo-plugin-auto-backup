@@ -196,6 +196,22 @@ class AutoBackupTaskTest {
         verify(client).delete(okOldest);
     }
 
+    @Test
+    void cleanupOldLocalBackupsSafely_skipsCleanupWhenActiveUploadQueryFails() {
+        Backup newer = managedBackup("backup-newer", Backup.Phase.SUCCEEDED,
+            FIXED_NOW.minus(Duration.ofHours(2)));
+        Backup older = managedBackup("backup-older", Backup.Phase.SUCCEEDED,
+            FIXED_NOW.minus(Duration.ofDays(2)));
+        when(client.listAll(eq(Backup.class), any(ListOptions.class), any(Sort.class)))
+            .thenReturn(List.of(newer, older));
+        when(uploadLogService.findActiveBackupNames())
+            .thenReturn(Mono.error(new IllegalStateException("db timeout")));
+
+        task.cleanupOldLocalBackupsSafely("backup-newer", new AutoBackupConfig("DAY", 3, 1));
+
+        verify(client, never()).delete(any());
+    }
+
     private static Backup managedBackup(String name, Backup.Phase phase, Instant createdAt) {
         Metadata metadata = new Metadata();
         metadata.setName(name);

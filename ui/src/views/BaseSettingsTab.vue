@@ -2,6 +2,7 @@
 import {
   IconArrowDown,
   Toast,
+  VAlert,
   VButton,
   VDropdown,
   VDropdownItem,
@@ -16,6 +17,7 @@ import {
 } from "@/api/autobackup";
 
 const loading = ref(true);
+const loadError = ref<string | null>(null);
 const saving = ref(false);
 
 const timeUnitOptions: Array<{ label: string; value: "HOUR" | "DAY" }> = [
@@ -39,6 +41,7 @@ const timeUnitLabel = computed(
 
 async function loadData() {
   loading.value = true;
+  loadError.value = null;
   try {
     const cfg = await getBaseConfig();
     form.timeUnit = cfg.timeUnit === "HOUR" ? "HOUR" : "DAY";
@@ -46,20 +49,27 @@ async function loadData() {
     form.maxBackupCount = cfg.maxBackupCount || 5;
     form.maxUploadLogCount = cfg.maxUploadLogCount || 200;
   } catch (err) {
-    Toast.error(extractErrorMessage(err, "加载基本设置失败"));
+    const msg = extractErrorMessage(err, "加载基本设置失败");
+    loadError.value = msg;
+    Toast.error(msg);
   } finally {
     loading.value = false;
   }
 }
 
 async function handleSave() {
+  const logCount = Number(form.maxUploadLogCount);
+  if (!Number.isInteger(logCount) || logCount < 10 || logCount > 5000) {
+    Toast.warning("上传日志最大保留条数需为 10 到 5000 之间的整数");
+    return;
+  }
   saving.value = true;
   try {
     const updated = await updateBaseConfig({
       timeUnit: form.timeUnit,
       interval: Number(form.interval) || 3,
       maxBackupCount: Number(form.maxBackupCount) || 5,
-      maxUploadLogCount: Number(form.maxUploadLogCount) || 200,
+      maxUploadLogCount: logCount,
     });
     form.timeUnit = updated.timeUnit;
     form.interval = updated.interval;
@@ -81,6 +91,15 @@ onMounted(() => {
 <template>
   <div class="base-settings-tab">
     <VLoading v-if="loading" />
+
+    <div v-else-if="loadError" class="settings-container">
+      <VAlert type="error" title="加载配置失败" :closable="false">
+        <template #description>{{ loadError }}</template>
+      </VAlert>
+      <div class="form-actions">
+        <VButton type="secondary" @click="loadData">重新加载</VButton>
+      </div>
+    </div>
 
     <div v-else class="settings-container">
       <div class="section-header">

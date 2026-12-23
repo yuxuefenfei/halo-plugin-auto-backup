@@ -6,6 +6,7 @@ import java.util.Map;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.reactive.function.server.ServerResponse;
+import org.springframework.web.server.ServerWebInputException;
 import reactor.core.publisher.Mono;
 import run.halo.app.extension.GroupVersion;
 
@@ -26,15 +27,19 @@ public final class EndpointSupport {
         var code = switch (err) {
             case StorageException se when se.getErrorCode() != null -> se.getErrorCode();
             case IllegalArgumentException ignored -> "INVALID_REQUEST";
+            case ServerWebInputException ignored -> "INVALID_REQUEST";
             default -> "INTERNAL_ERROR";
         };
-        var message = SecretMasker.sanitize(
-            err.getMessage() != null ? err.getMessage() : "请求处理失败");
+        var rawMessage = err instanceof ServerWebInputException
+            ? "请求参数格式错误"
+            : (err.getMessage() != null ? err.getMessage() : "请求处理失败");
+        var message = SecretMasker.sanitize(rawMessage);
         var status = switch (err) {
             case StorageException se when isConflictCode(se.getErrorCode()) ->
                 HttpStatus.CONFLICT;
             case StorageException ignored -> HttpStatus.BAD_REQUEST;
             case IllegalArgumentException ignored -> HttpStatus.BAD_REQUEST;
+            case ServerWebInputException ignored -> HttpStatus.BAD_REQUEST;
             default -> HttpStatus.INTERNAL_SERVER_ERROR;
         };
         log.warn("Admin API error code={} status={} message={}", code, status.value(), message);

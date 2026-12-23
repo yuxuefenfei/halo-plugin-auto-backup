@@ -55,6 +55,7 @@ const triggerPollUntil = ref(0);
 let pollTimer: number | null = null;
 let eventSource: EventSource | null = null;
 let sseConsecutiveErrors = 0;
+let sseNeedsResync = false;
 let fetchSeq = 0;
 let pendingSilentRefresh = false;
 let unmounted = false;
@@ -91,7 +92,7 @@ const selectedStatusLabel = computed(
 );
 
 function shouldKeepPolling(): boolean {
-  if (document.hidden) {
+  if (unmounted || document.hidden) {
     return false;
   }
   // SSE 正常连接时无需轮询；仅在 SSE 降级或尚未连通且存在进行中任务时启用 3 秒静默轮询兜底
@@ -153,10 +154,24 @@ function handleUploadStreamEvent(raw: string) {
       if (detailModalVisible.value && activeLog.value?.name === payload.logName) {
         activeLog.value = logs.value[idx];
       }
-    } else if (page.value === 1) {
+    } else if (
+      page.value === 1 &&
+      (!selectedStatus.value || selectedStatus.value === "UPLOADING")
+    ) {
       fetchLogs(true);
     }
     return;
+  }
+  if (
+    payload.type === "COMPLETED" &&
+    detailModalVisible.value &&
+    activeLog.value?.name === payload.logName
+  ) {
+    activeLog.value = {
+      ...activeLog.value,
+      status: payload.status,
+      progress: null,
+    };
   }
   // CREATED 或 COMPLETED 事件拉取最新一页数据以同步完整字段（文件名、耗时、远端路径、错误详情等）
   fetchLogs(true);
@@ -176,13 +191,25 @@ function connectEventStream() {
     eventSource = es;
 
     es.onopen = () => {
+      if (unmounted || eventSource !== es) {
+        return;
+      }
+      const shouldResync = sseNeedsResync || sseConsecutiveErrors > 0 || sseDegraded.value;
+      sseNeedsResync = false;
       sseConsecutiveErrors = 0;
       sseConnected.value = true;
       sseDegraded.value = false;
       stopPolling();
+      if (shouldResync) {
+        void fetchLogs(true);
+      }
     };
 
     es.addEventListener("upload-event", (event: MessageEvent) => {
+      if (unmounted || eventSource !== es) {
+        return;
+      }
+      sseNeedsResync = false;
       sseConsecutiveErrors = 0;
       sseConnected.value = true;
       sseDegraded.value = false;
@@ -190,9 +217,16 @@ function connectEventStream() {
     });
 
     es.onerror = () => {
+      if (unmounted || eventSource !== es) {
+        return;
+      }
+      sseNeedsResync = true;
       sseConnected.value = false;
       sseConsecutiveErrors += 1;
-      if (sseConsecutiveErrors >= SSE_MAX_CONSECUTIVE_ERRORS) {
+      if (
+        es.readyState === EventSource.CLOSED ||
+        sseConsecutiveErrors >= SSE_MAX_CONSECUTIVE_ERRORS
+      ) {
         closeEventStream();
         sseDegraded.value = true;
         syncPolling();
@@ -241,14 +275,26 @@ async function fetchLogs(silent = false) {
     loading.value = true;
   }
   try {
-    const res = await listUploadLogs({
+    let res = await listUploadLogs({
       page: page.value,
       size: size.value,
       channel: selectedChannel.value || undefined,
       status: selectedStatus.value || undefined,
     });
-    if (currentSeq !== fetchSeq) {
+    if (unmounted || currentSeq !== fetchSeq) {
       return;
+    }
+    if ((res.items || []).length === 0 && (res.total || 0) > 0 && page.value > 1) {
+      page.value = Math.max(1, Math.ceil((res.total || 0) / size.value));
+      res = await listUploadLogs({
+        page: page.value,
+        size: size.value,
+        channel: selectedChannel.value || undefined,
+        status: selectedStatus.value || undefined,
+      });
+      if (unmounted || currentSeq !== fetchSeq) {
+        return;
+      }
     }
     logs.value = res.items || [];
     total.value = res.total || 0;
@@ -259,7 +305,7 @@ async function fetchLogs(silent = false) {
       }
     }
   } catch (err) {
-    if (currentSeq === fetchSeq && !silent) {
+    if (!unmounted && currentSeq === fetchSeq && !silent) {
       Toast.error(extractErrorMessage(err, "加载上传日志失败"));
     }
   } finally {
@@ -268,7 +314,9 @@ async function fetchLogs(silent = false) {
       if (!silent) {
         loading.value = false;
       }
-      if (!unmounted && pendingSilentRefresh) {
+      if (unmounted) {
+        stopPolling();
+      } else if (pendingSilentRefresh) {
         pendingSilentRefresh = false;
         void fetchLogs(true);
       } else {
@@ -302,7 +350,7 @@ async function handleTriggerNow() {
     const res = await triggerBackupAndUpload();
     Toast.success(res.message || `已触发备份 ${res.backupName}`);
     page.value = 1;
-    if (selectedStatus.value && selectedStatus.value !== "UPLOADING" && selectedStatus.value !== "PENDING") {
+    if (selectedStatus.value && selectedStatus.value !== "PENDING") {
       selectedStatus.value = "";
     }
     triggerPollUntil.value = Date.now() + TRIGGER_POLL_WINDOW_MS;
@@ -321,6 +369,9 @@ async function handleTriggerNow() {
 }
 
 async function handleRetry(item: UploadLogItem) {
+  if (retryingName.value) {
+    return;
+  }
   if (!item.localFileExists) {
     Toast.warning(
       item.backupFilename
@@ -332,6 +383,9 @@ async function handleRetry(item: UploadLogItem) {
   retryingName.value = item.name;
   try {
     const res = await retryUploadLog(item.name);
+    if (detailModalVisible.value && activeLog.value?.name === item.name) {
+      activeLog.value = res;
+    }
     if (res.status === "UPLOADING" || res.status === "PENDING") {
       Toast.success("已提交重新上传任务，正在后台上传");
     } else if (res.status === "SUCCESS") {
@@ -347,7 +401,9 @@ async function handleRetry(item: UploadLogItem) {
   } catch (err) {
     Toast.error(extractErrorMessage(err, "重新上传请求失败"));
   } finally {
-    retryingName.value = null;
+    if (retryingName.value === item.name) {
+      retryingName.value = null;
+    }
   }
 }
 
@@ -613,7 +669,7 @@ onUnmounted(() => {
                       <VDropdownItem @click="openDetail(item)">查看详情</VDropdownItem>
                       <VDropdownItem
                         v-if="item.status === 'FAILED'"
-                        :disabled="!item.localFileExists || retryingName === item.name"
+                        :disabled="!item.localFileExists || Boolean(retryingName)"
                         @click="handleRetry(item)"
                       >
                         {{

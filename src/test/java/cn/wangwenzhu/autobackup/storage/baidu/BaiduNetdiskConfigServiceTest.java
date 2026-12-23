@@ -142,4 +142,26 @@ class BaiduNetdiskConfigServiceTest {
         verify(client, never()).create(any());
         verify(client, never()).update(any());
     }
+
+    @Test
+    void updateConfig_clampsRetentionCountAndDaysUpperBounds() {
+        ReactiveExtensionClient client = mock(ReactiveExtensionClient.class);
+        BaiduTokenStore tokenStore = mock(BaiduTokenStore.class);
+        when(client.fetch(eq(Secret.class), eq(BaiduNetdiskConfigService.CONFIG_SECRET_NAME)))
+            .thenReturn(Mono.empty());
+        when(client.create(any(Secret.class)))
+            .thenAnswer(inv -> Mono.just(inv.getArgument(0)));
+
+        BaiduNetdiskConfigService service = new BaiduNetdiskConfigService(
+            client, new AutoBackupConfiguration().autoBackupObjectMapper(), tokenStore);
+        BaiduNetdiskConfigService.UpdateBaiduConfigRequest req =
+            new BaiduNetdiskConfigService.UpdateBaiduConfigRequest(
+                false, "key-1", "sec-1", "Halo", "halo-backups", "COUNT", 99999, 99999);
+
+        BaiduNetdiskConfigService.MaskedBaiduConfig saved = service.updateConfig(req).block();
+
+        assertThat(saved).isNotNull();
+        assertThat(saved.retentionCount()).isEqualTo(1000);
+        assertThat(saved.retentionDays()).isEqualTo(3650);
+    }
 }

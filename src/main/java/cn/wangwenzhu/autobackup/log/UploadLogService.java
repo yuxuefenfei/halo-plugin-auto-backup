@@ -39,6 +39,13 @@ public class UploadLogService {
 
     public Mono<BackupUploadLog> createLog(String batchId, String backupName,
         String backupFilename, long fileSize, StorageChannelType channel) {
+        return createLog(batchId, backupName, backupFilename, fileSize, channel,
+            UploadStatus.PENDING, Instant.now());
+    }
+
+    public Mono<BackupUploadLog> createLog(String batchId, String backupName,
+        String backupFilename, long fileSize, StorageChannelType channel,
+        UploadStatus initialStatus, Instant startedAt) {
         BackupUploadLog record = new BackupUploadLog();
         Metadata metadata = new Metadata();
         metadata.setName("upload-log-" + UUID.randomUUID().toString().replace("-", ""));
@@ -50,9 +57,9 @@ public class UploadLogService {
         spec.setBackupFilename(backupFilename);
         spec.setFileSize(fileSize);
         spec.setChannel(channel);
-        spec.setStatus(UploadStatus.PENDING);
+        spec.setStatus(initialStatus != null ? initialStatus : UploadStatus.PENDING);
         spec.setRetryCount(0);
-        spec.setStartedAt(Instant.now());
+        spec.setStartedAt(startedAt != null ? startedAt : Instant.now());
         spec.setCleanedRemoteCount(0);
         record.setSpec(spec);
 

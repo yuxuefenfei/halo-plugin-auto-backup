@@ -25,6 +25,8 @@ import run.halo.app.extension.Secret;
 public class BaiduNetdiskConfigService {
 
     public static final String CONFIG_SECRET_NAME = "halo-plugin-auto-backup-baidu-config";
+    public static final int MAX_RETENTION_COUNT = 1000;
+    public static final int MAX_RETENTION_DAYS = 3650;
     private static final String KEY_CONFIG_JSON = "config";
 
     private final ReactiveExtensionClient client;
@@ -174,9 +176,9 @@ public class BaiduNetdiskConfigService {
         }
         target.setRetentionMode(mode);
         target.setRetentionCount(req.retentionCount() != null && req.retentionCount() > 0
-            ? req.retentionCount() : 5);
+            ? Math.min(req.retentionCount(), MAX_RETENTION_COUNT) : 5);
         target.setRetentionDays(req.retentionDays() != null && req.retentionDays() > 0
-            ? req.retentionDays() : 30);
+            ? Math.min(req.retentionDays(), MAX_RETENTION_DAYS) : 30);
 
         if (req.secretKey() != null && !req.secretKey().isBlank()) {
             target.setSecretKey(req.secretKey().trim());

@@ -390,13 +390,8 @@ public class BackupUploadOrchestrator {
                 AtomicBoolean asyncDispatched = new AtomicBoolean(false);
                 return uploadLogService.createLog(
                         ctx.retryBatchId(), ctx.backupName(), ctx.backupFilename(),
-                        ctx.fileSize(), ctx.provider().channelType())
-                    .flatMap(created -> uploadLogService.updateLog(
-                        created.getMetadata().getName(),
-                        spec -> {
-                            spec.setStatus(UploadStatus.UPLOADING);
-                            spec.setStartedAt(startedAt);
-                        }))
+                        ctx.fileSize(), ctx.provider().channelType(),
+                        UploadStatus.UPLOADING, startedAt)
                     .doOnSuccess(uploadingLog -> {
                         if (uploadingLog == null) {
                             return;
@@ -422,6 +417,10 @@ public class BackupUploadOrchestrator {
     }
 
     private Mono<RetryContext> prepareRetry(String logName) {
+        if (shuttingDown.get()) {
+            return Mono.error(StorageException.nonRetryable(
+                "PLUGIN_SHUTTING_DOWN", "插件正在停用，无法发起重新上传"));
+        }
         return uploadLogService.findByName(logName)
             .switchIfEmpty(Mono.error(
                 StorageException.nonRetryable("LOG_NOT_FOUND", "上传日志记录不存在: " + logName)))

@@ -263,15 +263,9 @@ public class AutoBackupTask extends AbstractReschedulingConfigurer {
     }
 
     private Set<String> fetchActiveUploadBackupNames() {
-        try {
-            Set<String> names = uploadLogService.findActiveBackupNames()
-                .block(Duration.ofSeconds(5));
-            return names != null ? names : Set.of();
-        } catch (Exception e) {
-            log.warn("Failed to query active upload logs before local cleanup: {}",
-                e.getMessage());
-            return Set.of();
-        }
+        Set<String> names = uploadLogService.findActiveBackupNames()
+            .block(Duration.ofSeconds(5));
+        return names != null ? names : Set.of();
     }
 
     @Override

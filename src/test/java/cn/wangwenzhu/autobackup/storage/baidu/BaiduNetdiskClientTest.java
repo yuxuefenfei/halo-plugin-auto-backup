@@ -184,6 +184,59 @@ class BaiduNetdiskClientTest {
     }
 
     @Test
+    void uploadFileChunked_remembersHealthyFallbackHostForSubsequentSlices() throws Exception {
+        MockWebServer badServer = new MockWebServer();
+        badServer.start();
+        try {
+            String goodBaseUrl = mockServer.url("").toString();
+            String badBaseUrl = badServer.url("").toString().replaceAll("/+$", "");
+            BaiduNetdiskClient smallChunkClient = new BaiduNetdiskClient(
+                WebClient.builder().build(),
+                new AutoBackupConfiguration().autoBackupObjectMapper(),
+                goodBaseUrl,
+                goodBaseUrl,
+                10,
+                2,
+                Duration.ofMillis(10));
+
+            byte[] content = "0123456789abcde".getBytes();
+            Path file = tempDir.resolve("halo-backup-sticky-host.zip");
+            Files.write(file, content);
+
+            String md5Part0 = md5Hex("0123456789".getBytes());
+            String md5Part1 = md5Hex("abcde".getBytes());
+            String remotePath = "/apps/demo/halo-backup-sticky-host.zip";
+
+            // Bad primary host returns HTTP 500
+            badServer.enqueue(new MockResponse().setResponseCode(500));
+
+            // 1. precreate on goodBaseUrl
+            mockServer.enqueue(jsonResponse("{\"errno\":0,\"return_type\":1,\"uploadid\":\"up-sticky\"}"));
+            // 2. locateupload returns badBaseUrl first, fallback goodBaseUrl second
+            mockServer.enqueue(jsonResponse("{\"error_code\":0,\"host\":\"" + badBaseUrl + "\"}"));
+            // 3. part0 failover to goodBaseUrl
+            mockServer.enqueue(jsonResponse("{\"md5\":\"" + md5Part0 + "\"}"));
+            // 4. part1 should go directly to goodBaseUrl without hitting badServer again
+            mockServer.enqueue(jsonResponse("{\"md5\":\"" + md5Part1 + "\"}"));
+            // 5. create succeeds
+            mockServer.enqueue(jsonResponse(
+                "{\"errno\":0,\"path\":\"" + remotePath + "\",\"size\":" + content.length + "}"));
+
+            StepVerifier.create(smallChunkClient.uploadFileChunked("tok-123", file, remotePath, null))
+                .assertNext(res -> {
+                    assertThat(res.remotePath()).isEqualTo(remotePath);
+                    assertThat(res.fileSize()).isEqualTo(content.length);
+                })
+                .verifyComplete();
+
+            assertThat(badServer.getRequestCount()).isEqualTo(1);
+            assertThat(mockServer.getRequestCount()).isEqualTo(5);
+        } finally {
+            badServer.shutdown();
+        }
+    }
+
+    @Test
     void extractUploadHosts_prefersHttpsServersAndAppendsFallback() throws Exception {
         String sampleLocateJson = """
             {

@@ -29,6 +29,7 @@ import {
 } from "@/api/autobackup";
 
 const loading = ref(true);
+const loadError = ref<string | null>(null);
 const saving = ref(false);
 const openingAuthUrl = ref(false);
 const copyingAuthUrl = ref(false);
@@ -87,9 +88,11 @@ const hasUnsavedChanges = computed(() => {
   );
 });
 
-const hasSavedAppKey = computed(() => Boolean(maskedInfo.value?.appKey?.trim()));
+const hasSavedCredentials = computed(() =>
+  Boolean(maskedInfo.value?.appKey?.trim() && maskedInfo.value?.hasSecretKey)
+);
 
-const canStartAuth = computed(() => !hasUnsavedChanges.value && hasSavedAppKey.value);
+const canStartAuth = computed(() => !hasUnsavedChanges.value && hasSavedCredentials.value);
 
 const canTestConnection = computed(
   () => !hasUnsavedChanges.value && Boolean(authStatus.value?.authorized)
@@ -140,15 +143,43 @@ function applyConfigToForm(cfg: MaskedBaiduConfig) {
 
 async function loadData() {
   loading.value = true;
+  loadError.value = null;
   try {
     const [cfg, status] = await Promise.all([getBaiduConfig(), getBaiduAuthStatus()]);
     maskedInfo.value = cfg;
     authStatus.value = status;
     applyConfigToForm(cfg);
   } catch (err) {
-    Toast.error(extractErrorMessage(err, "加载百度网盘配置失败"));
+    const msg = extractErrorMessage(err, "加载百度网盘配置失败");
+    loadError.value = msg;
+    Toast.error(msg);
   } finally {
     loading.value = false;
+  }
+}
+
+async function copyText(text: string): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // 非安全上下文或权限受限时降级为 execCommand
+    }
+  }
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
   }
 }
 
@@ -158,6 +189,33 @@ async function handleSaveConfig() {
     Toast.warning("启用自动上传前，请先填写 AppKey、SecretKey 与应用名称");
     return;
   }
+
+  const retentionCount = Number(form.retentionCount);
+  if (
+    form.retentionMode === "COUNT" &&
+    (!Number.isInteger(retentionCount) || retentionCount < 1 || retentionCount > 1000)
+  ) {
+    Toast.warning("远端最大保留份数需为 1 到 1000 之间的整数");
+    return;
+  }
+
+  const retentionDays = Number(form.retentionDays);
+  if (
+    form.retentionMode === "DAYS" &&
+    (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 3650)
+  ) {
+    Toast.warning("远端保留天数需为 1 到 3650 之间的整数");
+    return;
+  }
+
+  const normalizedCount =
+    Number.isInteger(retentionCount) && retentionCount >= 1 && retentionCount <= 1000
+      ? retentionCount
+      : 5;
+  const normalizedDays =
+    Number.isInteger(retentionDays) && retentionDays >= 1 && retentionDays <= 3650
+      ? retentionDays
+      : 30;
 
   const wasAuthorized = Boolean(authStatus.value?.authorized);
   saving.value = true;
@@ -169,14 +227,23 @@ async function handleSaveConfig() {
       appName: form.appName.trim(),
       remoteDir: form.remoteDir.trim(),
       retentionMode: form.retentionMode,
-      retentionCount: Number(form.retentionCount) || 5,
-      retentionDays: Number(form.retentionDays) || 30,
+      retentionCount: normalizedCount,
+      retentionDays: normalizedDays,
     });
     maskedInfo.value = updated;
     applyConfigToForm(updated);
-    authStatus.value = await getBaiduAuthStatus();
-    if (wasAuthorized && !authStatus.value?.authorized) {
-      testResult.value = null;
+    testResult.value = null;
+
+    let refreshedStatus = authStatus.value;
+    try {
+      refreshedStatus = await getBaiduAuthStatus();
+      authStatus.value = refreshedStatus;
+    } catch {
+      Toast.warning("配置已保存，但刷新授权状态失败，请稍后刷新页面");
+      return;
+    }
+
+    if (wasAuthorized && !refreshedStatus?.authorized) {
       showReauthPanel.value = true;
       Toast.warning("AppKey 已变更，原授权已清除，请重新完成 OAuth 授权");
     } else {
@@ -191,18 +258,32 @@ async function handleSaveConfig() {
 
 async function handleOpenBaiduAuth() {
   openingAuthUrl.value = true;
+  // 同步预开空白窗口以保留用户激活态，并立即断开 opener 防反向 tabnabbing；
+  // 不传 noopener 特性，避免正常打开时 window.open 按规范恒返回 null。
+  const popup = window.open("about:blank", "_blank");
+  if (popup) {
+    popup.opener = null;
+  }
   try {
-    const url = await getBaiduAuthUrl(maskedInfo.value?.appKey || undefined);
-    const popup = window.open(url, "_blank", "noopener,noreferrer");
-    if (!popup) {
-      try {
-        await navigator.clipboard.writeText(url);
-        Toast.info("浏览器拦截了新标签页，已自动复制授权链接，请手动粘贴打开");
-      } catch {
-        Toast.info("浏览器拦截了新标签页，请点击右侧「复制链接」后手动打开");
-      }
+    const url = await getBaiduAuthUrl();
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:") {
+      throw new Error("授权链接协议异常，仅允许打开 HTTPS 地址");
+    }
+    if (popup && !popup.closed) {
+      popup.location.href = url;
+    } else {
+      const copied = await copyText(url);
+      Toast.info(
+        copied
+          ? "浏览器拦截了新标签页，已自动复制授权链接，请手动粘贴打开"
+          : "浏览器拦截了新标签页，请点击右侧「复制链接」后手动打开"
+      );
     }
   } catch (err) {
+    if (popup && !popup.closed) {
+      popup.close();
+    }
     Toast.error(extractErrorMessage(err, "获取授权链接失败"));
   } finally {
     openingAuthUrl.value = false;
@@ -212,9 +293,13 @@ async function handleOpenBaiduAuth() {
 async function handleCopyAuthUrl() {
   copyingAuthUrl.value = true;
   try {
-    const url = await getBaiduAuthUrl(maskedInfo.value?.appKey || undefined);
-    await navigator.clipboard.writeText(url);
-    Toast.success("授权链接已复制到剪贴板");
+    const url = await getBaiduAuthUrl();
+    const copied = await copyText(url);
+    if (copied) {
+      Toast.success("授权链接已复制到剪贴板");
+    } else {
+      Toast.warning("当前环境不支持自动复制，请点击「前往百度授权」打开");
+    }
   } catch (err) {
     Toast.error(extractErrorMessage(err, "复制授权链接失败"));
   } finally {
@@ -223,6 +308,9 @@ async function handleCopyAuthUrl() {
 }
 
 async function handleBindAuthCode() {
+  if (!canStartAuth.value || bindingCode.value) {
+    return;
+  }
   const code = extractAuthCode(authCode.value);
   if (!code) {
     Toast.warning("请先输入百度网盘返回的授权码");
@@ -279,6 +367,15 @@ onMounted(() => {
 <template>
   <div class="baidu-tab">
     <VLoading v-if="loading" />
+
+    <div v-else-if="loadError" class="settings-container">
+      <VAlert type="error" title="加载配置失败" :closable="false">
+        <template #description>{{ loadError }}</template>
+      </VAlert>
+      <div class="form-actions">
+        <VButton type="secondary" @click="loadData">重新加载</VButton>
+      </div>
+    </div>
 
     <div v-else class="settings-container">
       <!-- 常规配置分区 -->
@@ -505,7 +602,7 @@ onMounted(() => {
           <div class="auth-panel-row">
             <div class="auth-row-header">
               <span class="auth-row-title">获取授权码（oob 模式）</span>
-              <span v-if="!hasSavedAppKey" class="field-hint">
+              <span v-if="!hasSavedCredentials" class="field-hint">
                 请先在上方填写并保存 AppKey / SecretKey
               </span>
             </div>
@@ -541,6 +638,7 @@ onMounted(() => {
               <input
                 v-model="authCode"
                 type="text"
+                autocomplete="off"
                 class="field-input"
                 :disabled="!canStartAuth || bindingCode"
                 placeholder="粘贴百度网盘返回的授权码（code）或回调链接"

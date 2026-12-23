@@ -83,6 +83,27 @@ class BackupUploadOrchestratorTest {
                 return Mono.just(record);
             });
 
+        when(uploadLogService.createLog(anyString(), anyString(), anyString(), anyLong(), any(),
+                any(), any()))
+            .thenAnswer(inv -> {
+                BackupUploadLog record = new BackupUploadLog();
+                Metadata meta = new Metadata();
+                meta.setName("log-" + UUID.randomUUID());
+                record.setMetadata(meta);
+                record.getSpec().setBatchId(inv.getArgument(0));
+                record.getSpec().setBackupName(inv.getArgument(1));
+                record.getSpec().setBackupFilename(inv.getArgument(2));
+                record.getSpec().setFileSize(inv.getArgument(3));
+                record.getSpec().setChannel(inv.getArgument(4));
+                UploadStatus initialStatus = inv.getArgument(5);
+                Instant startedAt = inv.getArgument(6);
+                record.getSpec().setStatus(initialStatus != null ? initialStatus : UploadStatus.PENDING);
+                record.getSpec().setRetryCount(0);
+                record.getSpec().setStartedAt(startedAt != null ? startedAt : Instant.now());
+                logStore.put(meta.getName(), record);
+                return Mono.just(record);
+            });
+
         when(uploadLogService.updateLog(anyString(), any())).thenAnswer(inv -> {
             String name = inv.getArgument(0);
             @SuppressWarnings("unchecked")
@@ -473,6 +494,78 @@ class BackupUploadOrchestratorTest {
         assertThat(uploadStarted.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
         orchestrator.shutdown();
         assertThat(uploadCancelled.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+    }
+
+    @Test
+    void retryUpload_createsUploadingLogDirectlyWithoutExtraUpdate() throws Exception {
+        Path file = backupRoot.resolve("halo-backup-direct-uploading.zip");
+        Files.writeString(file, "backup-data");
+
+        BackupUploadLog failedLog = new BackupUploadLog();
+        Metadata meta = new Metadata();
+        meta.setName("log-failed-direct");
+        failedLog.setMetadata(meta);
+        failedLog.getSpec().setBackupName("backup-direct");
+        failedLog.getSpec().setBackupFilename(file.getFileName().toString());
+        failedLog.getSpec().setChannel(StorageChannelType.BAIDU_NETDISK);
+        failedLog.getSpec().setStatus(UploadStatus.FAILED);
+        logStore.put(meta.getName(), failedLog);
+
+        BackupStorageProvider slowProvider = mock(BackupStorageProvider.class);
+        when(slowProvider.channelType()).thenReturn(StorageChannelType.BAIDU_NETDISK);
+        when(slowProvider.maxFileSizeBytes()).thenReturn(4L * 1024 * 1024 * 1024);
+        when(slowProvider.getRetentionPolicy()).thenReturn(Mono.just(RetentionPolicy.none()));
+        when(slowProvider.upload(any(UploadRequest.class)))
+            .thenReturn(Mono.never());
+
+        BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
+            List.of(slowProvider), uploadLogService, backupRootGetter, maxLogCountSupplier,
+            0, Duration.ofMillis(5), 0, new UploadProgressHub(), new RemoteBackupRetentionCleaner());
+
+        BackupUploadLog accepted = orchestrator.retryUpload("log-failed-direct").block();
+        assertThat(accepted).isNotNull();
+        assertThat(accepted.getSpec().getStatus()).isEqualTo(UploadStatus.UPLOADING);
+
+        verify(uploadLogService).createLog(anyString(), anyString(), anyString(), anyLong(),
+            any(), org.mockito.ArgumentMatchers.eq(UploadStatus.UPLOADING), any());
+        verify(uploadLogService, never()).updateLog(anyString(), any());
+        orchestrator.shutdown();
+    }
+
+    @Test
+    void retryUpload_rejectsWhenShuttingDown() throws Exception {
+        Path file = backupRoot.resolve("halo-backup-shutdown-retry.zip");
+        Files.writeString(file, "backup-data");
+
+        BackupUploadLog failedLog = new BackupUploadLog();
+        Metadata meta = new Metadata();
+        meta.setName("log-failed-shutdown");
+        failedLog.setMetadata(meta);
+        failedLog.getSpec().setBackupName("backup-shutdown-retry");
+        failedLog.getSpec().setBackupFilename(file.getFileName().toString());
+        failedLog.getSpec().setChannel(StorageChannelType.BAIDU_NETDISK);
+        failedLog.getSpec().setStatus(UploadStatus.FAILED);
+        logStore.put(meta.getName(), failedLog);
+
+        BackupStorageProvider provider = mock(BackupStorageProvider.class);
+        when(provider.channelType()).thenReturn(StorageChannelType.BAIDU_NETDISK);
+        when(provider.maxFileSizeBytes()).thenReturn(4L * 1024 * 1024 * 1024);
+
+        BackupUploadOrchestrator orchestrator = new BackupUploadOrchestrator(
+            List.of(provider), uploadLogService, backupRootGetter, maxLogCountSupplier,
+            0, Duration.ofMillis(5), 0, new UploadProgressHub(), new RemoteBackupRetentionCleaner());
+        orchestrator.shutdown();
+
+        StepVerifier.create(orchestrator.retryUpload("log-failed-shutdown"))
+            .expectErrorSatisfies(err -> {
+                assertThat(err).isInstanceOf(StorageException.class);
+                assertThat(((StorageException) err).getErrorCode())
+                    .isEqualTo("PLUGIN_SHUTTING_DOWN");
+            })
+            .verify();
+
+        verify(uploadLogService, never()).createLog(
+            anyString(), anyString(), anyString(), anyLong(), any(), any(), any());
     }
 
     private static Backup completedBackup(String name, String filename) {
